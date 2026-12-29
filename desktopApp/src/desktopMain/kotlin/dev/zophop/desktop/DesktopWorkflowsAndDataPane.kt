@@ -552,7 +552,7 @@ internal fun nodeIconForType(type: String): ImageVector =
     when (type.uppercase()) {
         NodeType.MANUAL_TRIGGER -> Icons.Default.PlayArrow
         NodeType.SMS_TRIGGER, NodeType.SEND_SMS_ACTION -> Icons.Default.Sms
-        NodeType.NOTIFICATION_TRIGGER, NodeType.SEND_NOTIFICATION_ACTION -> Icons.Default.Notifications
+        NodeType.NOTIFICATION_TRIGGER, NodeType.SEND_NOTIFICATION_ACTION, NodeType.COMPANION_NOTIFICATION_ACTION -> Icons.Default.Notifications
         NodeType.CRON_TRIGGER -> Icons.Default.Schedule
         NodeType.CALL_TRIGGER, NodeType.ANSWER_CALL_ACTION, NodeType.DISCONNECT_CALL_ACTION -> Icons.Default.Call
         NodeType.P2P_MESSAGE_TRIGGER, NodeType.P2P_MESSAGE_ACTION, NodeType.MESSAGE_SINK_ACTION -> Icons.AutoMirrored.Filled.Chat
@@ -587,6 +587,7 @@ internal fun friendlyNodeTitle(type: String): String =
         NodeType.NTFY_ACTION -> "Send via ntfy"
         NodeType.GOTIFY_ACTION -> "Send via Gotify"
         NodeType.SEND_NOTIFICATION_ACTION -> "Local Notification"
+        NodeType.COMPANION_NOTIFICATION_ACTION -> "Notify Companion"
         NodeType.SEND_SMS_ACTION -> "Send SMS"
         NodeType.P2P_MESSAGE_ACTION -> "Send P2P Message"
         NodeType.MESSAGE_SINK_ACTION -> "Save to Chat"
@@ -624,8 +625,8 @@ internal fun friendlyPreconditionTypeLabel(type: String): String =
 internal fun credentialIconForType(type: String): ImageVector =
     when (type.uppercase()) {
         CredentialType.NTFY_AUTH, CredentialType.GOTIFY_AUTH -> Icons.Default.Notifications
-        "TELEGRAM_AUTH" -> Icons.AutoMirrored.Filled.Send
-        "SMTP_AUTH" -> Icons.Default.Email
+        CredentialType.TELEGRAM_AUTH -> Icons.AutoMirrored.Filled.Send
+        CredentialType.SMTP_AUTH -> Icons.Default.Email
         CredentialType.P2P_IDENTITY, CredentialType.P2P_PEER -> Icons.Default.Shield
         CredentialType.IMMICH_AUTH -> Icons.Default.PhotoLibrary
         CredentialType.BASIC_AUTH, CredentialType.BEARER_TOKEN, CredentialType.HEADER_SET -> Icons.Default.Key
@@ -636,8 +637,8 @@ internal fun friendlyCredentialTypeLabel(type: String): String =
     when (type.uppercase()) {
         CredentialType.NTFY_AUTH -> "ntfy"
         CredentialType.GOTIFY_AUTH -> "Gotify"
-        "TELEGRAM_AUTH" -> "Telegram"
-        "SMTP_AUTH" -> "SMTP Email"
+        CredentialType.TELEGRAM_AUTH -> "Telegram"
+        CredentialType.SMTP_AUTH -> "SMTP Email"
         CredentialType.BEARER_TOKEN -> "Bearer Token"
         CredentialType.BASIC_AUTH -> "Basic Auth"
         CredentialType.HEADER_SET -> "Header Set"

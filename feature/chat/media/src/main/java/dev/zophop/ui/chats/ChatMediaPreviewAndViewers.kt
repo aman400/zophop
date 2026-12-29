@@ -1,12 +1,5 @@
 package dev.zophop.ui.chats
 
-import dev.zophop.plugin.immich.ImmichBulkCheckItem
-import dev.zophop.plugin.immich.ImmichClient
-import dev.zophop.plugin.immich.ImmichConnectionConfig
-import dev.zophop.plugin.immich.ImmichMediaSyncStore
-import dev.zophop.plugin.immich.ImmichPushOutcome
-import dev.zophop.plugin.immich.pushChatMediaToImmich
-
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -171,6 +164,12 @@ import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatRichPayload
 import dev.zophop.data.ChatTransferState
+import dev.zophop.plugin.immich.ImmichBulkCheckItem
+import dev.zophop.plugin.immich.ImmichClient
+import dev.zophop.plugin.immich.ImmichConnectionConfig
+import dev.zophop.plugin.immich.ImmichMediaSyncStore
+import dev.zophop.plugin.immich.ImmichPushOutcome
+import dev.zophop.plugin.immich.pushChatMediaToImmich
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -375,7 +374,9 @@ private fun AlbumPhotoTile(
         key1 = payload.mediaId,
         key2 = hasThumb,
     ) {
-        if (value == null) {
+        if (value == null &&
+            !ChatMediaBitmapCache.isKnownUndecodable(payload.mediaId, ChatMediaBitmapCache.THUMB_MAX_DIM_PX)
+        ) {
             value =
                 withContext(Dispatchers.IO) {
                     ChatMediaBitmapCache.loadPayloadBitmap(
@@ -1210,7 +1211,7 @@ fun ChatYouTubeVideoPlayer(
                 initialValue = initialThumb,
                 key1 = payload.mediaId,
             ) {
-                if (value == null) {
+                if (value == null && !ChatMediaBitmapCache.isKnownUndecodable(payload.mediaId, 720)) {
                     value =
                         withContext(Dispatchers.IO) {
                             ChatMediaBitmapCache.loadPayloadBitmap(context, payload, maxDimensionPx = 720)
@@ -1913,14 +1914,16 @@ private fun ZoomablePhotoPage(
         key1 = payload.mediaId,
         key2 = payload.thumbnailBase64,
     ) {
-        value =
-            withContext(Dispatchers.IO) {
-                ChatMediaBitmapCache.loadPayloadBitmap(
-                    context = context,
-                    payload = payload,
-                    maxDimensionPx = ChatMediaBitmapCache.VIEWER_MAX_DIM_PX,
-                )
-            }
+        if (!ChatMediaBitmapCache.isKnownUndecodable(payload.mediaId, ChatMediaBitmapCache.VIEWER_MAX_DIM_PX)) {
+            value =
+                withContext(Dispatchers.IO) {
+                    ChatMediaBitmapCache.loadPayloadBitmap(
+                        context = context,
+                        payload = payload,
+                        maxDimensionPx = ChatMediaBitmapCache.VIEWER_MAX_DIM_PX,
+                    )
+                }
+        }
     }
 
     val animatedDrawable by produceState<Drawable?>(

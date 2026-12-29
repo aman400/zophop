@@ -6,12 +6,10 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
@@ -284,6 +282,46 @@ internal fun ChatTextSelectionTopBar(
     )
 }
 
+private val SELECTION_MEDIA_PAYLOAD_TYPES =
+    setOf(
+        ChatMessageType.AUDIO,
+        ChatMessageType.PHOTO,
+        ChatMessageType.VIDEO,
+        ChatMessageType.FILE,
+        ChatMessageType.CONTACT,
+        ChatMessageType.LOCATION,
+    )
+
+private fun extractSingleMediaPayload(single: ChatMessageEntity?): ChatRichPayload? {
+    val msg = single?.takeIf { !it.isDeleted } ?: return null
+    if (msg.messageType.uppercase() !in SELECTION_MEDIA_PAYLOAD_TYPES) return null
+    return ChatRichContentCodec.parsePayload(msg.payloadJson)?.takeIf { it.mediaId.isNotBlank() }
+}
+
+private fun collectPushableImmichItems(
+    selectedMessages: List<ChatMessageEntity>,
+): List<Pair<ChatMessageEntity, ChatRichPayload>> =
+    selectedMessages.mapNotNull { msg ->
+        val isPhotoOrVideo =
+            msg.messageType.equals(ChatMessageType.PHOTO, ignoreCase = true) ||
+                msg.messageType.equals(ChatMessageType.VIDEO, ignoreCase = true)
+        if (!msg.isDeleted && isPhotoOrVideo && ChatTransferState.isMediaTransferComplete(msg)) {
+            ChatRichContentCodec
+                .parsePayload(msg.payloadJson)
+                ?.takeIf { it.mediaId.isNotBlank() }
+                ?.let { payload -> msg to payload }
+        } else {
+            null
+        }
+    }
+
+private fun isEditableSingleTextMessage(singleMessage: ChatMessageEntity?): Boolean =
+    singleMessage != null &&
+        singleMessage.direction == dev.zophop.data.ChatDirection.OUTGOING &&
+        !singleMessage.isDeleted &&
+        singleMessage.messageType.equals(ChatMessageType.TEXT, ignoreCase = true) &&
+        singleMessage.sourceType != "WORKFLOW"
+
 @Suppress("LongParameterList")
 @Composable
 internal fun ChatDetailSelectionTopBarSlot(
@@ -304,43 +342,14 @@ internal fun ChatDetailSelectionTopBarSlot(
 ) {
     val single = selectedMessages.singleOrNull()
     val isSingleAudio = single?.messageType.equals(ChatMessageType.AUDIO, ignoreCase = true)
-
-    val mediaPayloadTypes =
-        setOf(
-            ChatMessageType.AUDIO,
-            ChatMessageType.PHOTO,
-            ChatMessageType.VIDEO,
-            ChatMessageType.FILE,
-            ChatMessageType.CONTACT,
-            ChatMessageType.LOCATION,
-        )
-    val singleMediaPayload =
-        single
-            ?.takeIf { !it.isDeleted }
-            ?.let { msg ->
-                val type = msg.messageType.uppercase()
-                if (type in mediaPayloadTypes) {
-                    ChatRichContentCodec.parsePayload(msg.payloadJson)
-                } else {
-                    null
-                }
-            }?.takeIf { it.mediaId.isNotBlank() }
+    val singleMediaPayload = extractSingleMediaPayload(single)
 
     val hasNonDeleted = selectedMessages.any { !it.isDeleted }
     val hasIncompleteOrFailedFile =
         selectedMessages.any { msg ->
             !msg.isDeleted && !ChatTransferState.isMediaTransferComplete(msg)
         }
-    val pushableImmichItems =
-        selectedMessages.mapNotNull { msg ->
-            if (msg.isDeleted || !ChatTransferState.isMediaTransferComplete(msg)) return@mapNotNull null
-            val isPhotoOrVideo =
-                msg.messageType.equals(ChatMessageType.PHOTO, ignoreCase = true) ||
-                    msg.messageType.equals(ChatMessageType.VIDEO, ignoreCase = true)
-            if (!isPhotoOrVideo) return@mapNotNull null
-            val payload = ChatRichContentCodec.parsePayload(msg.payloadJson)?.takeIf { it.mediaId.isNotBlank() } ?: return@mapNotNull null
-            msg to payload
-        }
+    val pushableImmichItems = collectPushableImmichItems(selectedMessages)
     val allowForwardAndShare = hasNonDeleted && !hasIncompleteOrFailedFile
     val hasCopyableText =
         selectedMessages.any {
@@ -635,14 +644,8 @@ private fun ChatSelectionOverflowMenu(
         modifier = Modifier.widthIn(min = 240.dp, max = 288.dp),
     ) {
         ChatMenuSectionLabel("Message actions")
-        val canEditSingle =
-            singleMessage != null &&
-                onEditMessage != null &&
-                singleMessage.direction == dev.zophop.data.ChatDirection.OUTGOING &&
-                !singleMessage.isDeleted &&
-                singleMessage.messageType.equals(ChatMessageType.TEXT, ignoreCase = true) &&
-                singleMessage.sourceType != "WORKFLOW"
-        if (canEditSingle) {
+        val editableSingle = singleMessage?.takeIf { onEditMessage != null && isEditableSingleTextMessage(it) }
+        if (editableSingle != null && onEditMessage != null) {
             ChatOverflowMenuRow(
                 icon = Icons.Outlined.Edit,
                 label = "Edit message",
@@ -650,7 +653,7 @@ private fun ChatSelectionOverflowMenu(
                 iconTint = cs.primary,
                 onClick = {
                     onDismiss()
-                    onEditMessage(singleMessage)
+                    onEditMessage(editableSingle)
                 },
             )
         }

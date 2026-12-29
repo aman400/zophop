@@ -185,6 +185,13 @@ object ChatAttachmentHelper {
     fun isPdfAttachment(payload: ChatRichPayload): Boolean =
         isPdfMimeOrName(payload.mimeType, payload.fileName)
 
+    fun isSvgAttachment(
+        mimeType: String,
+        fileName: String = "",
+    ): Boolean =
+        mimeType.equals("image/svg+xml", ignoreCase = true) ||
+            fileName.endsWith(".svg", ignoreCase = true)
+
     fun isApkAttachment(payload: ChatRichPayload): Boolean =
         payload.mimeType.equals(APK_MIME_TYPE, ignoreCase = true) ||
             payload.fileName.endsWith(".apk", ignoreCase = true)
@@ -1733,6 +1740,7 @@ object ChatMediaBitmapCache {
     private const val BYTES_PER_PIXEL = 4
 
     private val nonAnimatedMediaIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val undecodableBitmapKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private val cache =
         object : LruCache<String, ImageBitmap>(CACHE_SIZE_KB) {
@@ -1832,6 +1840,11 @@ object ChatMediaBitmapCache {
         return synchronized(cache) { cache.get(cacheKey) }
     }
 
+    fun isKnownUndecodable(
+        mediaId: String,
+        maxDimensionPx: Int,
+    ): Boolean = mediaId.isNotBlank() && undecodableBitmapKeys.contains("$mediaId@$maxDimensionPx")
+
     fun cacheBitmap(
         mediaId: String,
         maxDimensionPx: Int,
@@ -1839,6 +1852,7 @@ object ChatMediaBitmapCache {
     ) {
         if (mediaId.isBlank()) return
         val cacheKey = "$mediaId@$maxDimensionPx"
+        undecodableBitmapKeys.remove(cacheKey)
         synchronized(cache) {
             cache.put(cacheKey, bitmap)
         }
@@ -1862,9 +1876,12 @@ object ChatMediaBitmapCache {
         maxDimensionPx: Int,
     ): ImageBitmap? =
         getCached(payload.mediaId, maxDimensionPx)
-            ?: run {
+            ?: if (isKnownUndecodable(payload.mediaId, maxDimensionPx)) {
+                null
+            } else {
+                val isSvg = ChatAttachmentHelper.isSvgAttachment(payload.mimeType, payload.fileName)
                 val isImagePayload =
-                    payload.mimeType.isBlank() || payload.mimeType.startsWith("image/", ignoreCase = true)
+                    !isSvg && (payload.mimeType.isBlank() || payload.mimeType.startsWith("image/", ignoreCase = true))
                 val isVideoPayload = ChatAttachmentHelper.isVideoAttachment(payload)
                 val storeBitmap =
                     when {
@@ -1873,9 +1890,17 @@ object ChatMediaBitmapCache {
                         isVideoPayload -> decodeVideoThumbnailFromStore(context, payload, maxDimensionPx)
                         else -> null
                     }?.also { cacheBitmap(payload.mediaId, maxDimensionPx, it) }
-                storeBitmap ?: payload.thumbnailBase64
-                    .takeIf { it.isNotBlank() }
-                    ?.let { decodeThumbnailBase64(it, maxDimensionPx) }
+                val resolved =
+                    storeBitmap ?: payload.thumbnailBase64
+                        .takeIf { it.isNotBlank() }
+                        ?.let { decodeThumbnailBase64(it, maxDimensionPx) }
+                val isTransferSettled =
+                    payload.transferStatus.isBlank() ||
+                        payload.transferStatus.equals("COMPLETED", ignoreCase = true)
+                if (resolved == null && payload.mediaId.isNotBlank() && isTransferSettled) {
+                    undecodableBitmapKeys.add("${payload.mediaId}@$maxDimensionPx")
+                }
+                resolved
             }
 
     private fun decodeThumbnailBase64(

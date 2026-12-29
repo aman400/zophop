@@ -81,7 +81,7 @@ class ImmichUploadActionExecutor(
                 file = file,
                 fileName = fileName,
                 mimeType = mimeType,
-                deviceAssetId = "zophop_wf_${idKey}",
+                deviceAssetId = "zophop_wf_$idKey",
                 httpClient = okHttpClient,
             ).fold(
                 onSuccess = { uploaded ->

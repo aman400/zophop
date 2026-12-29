@@ -32,7 +32,7 @@ suspend fun ImmichClient.pushChatMediaToImmich(
                 return@runCatching ImmichPushOutcome.ALREADY_SAVED
             }
             val stageDir = File(context.cacheDir, "immich_stage").apply { mkdirs() }
-            val rawName = payload.fileName.ifBlank { "${mediaId}.bin" }
+            val rawName = payload.fileName.ifBlank { "$mediaId.bin" }
             val ext = rawName.substringAfterLast('.', "").takeIf { it.isNotBlank() && it.length <= 10 }
             val tempFile = File.createTempFile("immich_", if (ext != null) ".$ext" else ".bin", stageDir)
             try {

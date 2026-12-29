@@ -3,25 +3,20 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"crypto/sha1"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -36,8 +31,8 @@ const (
 	opPong         = 0xA
 )
 
-type Config struct {
-	ListenAddr           string
+// RelayConfig holds configuration for the embedded E2EE WebSocket signaling relay.
+type RelayConfig struct {
 	RelayPath            string
 	AuthToken            string
 	AllowUnauthenticated bool
@@ -51,32 +46,19 @@ type Config struct {
 	WriteTimeout         time.Duration
 }
 
-func loadConfigFromEnv() Config {
-	return Config{
-		ListenAddr:           envString("RELAY_LISTEN_ADDR", ":8080"),
-		RelayPath:            normalizePath(envString("RELAY_PATH", "/p2p/v1/relay")),
+func loadRelayConfigFromEnv() RelayConfig {
+	return RelayConfig{
+		RelayPath:            normalizeRelayPath(envString("RELAY_PATH", "/p2p/v1/relay")),
 		AuthToken:            strings.TrimSpace(os.Getenv("RELAY_AUTH_TOKEN")),
 		AllowUnauthenticated: envBool("RELAY_ALLOW_UNAUTHENTICATED", false),
-		MaxFrameBytes:        envInt("RELAY_MAX_FRAME_BYTES", 1048576, 4096, 8*1048576),
-		QueueMaxPerPeer:      envInt("RELAY_QUEUE_MAX_PER_PEER", 32, 1, 256),
-		QueueMaxGlobal:       envInt("RELAY_QUEUE_MAX_GLOBAL", 1024, 16, 16384),
-		QueueTTL:             time.Duration(envInt("RELAY_QUEUE_TTL_SEC", 120, 10, 600)) * time.Second,
-		MaxPeers:             envInt("RELAY_MAX_PEERS", 1000, 10, 10000),
-		PingInterval:         time.Duration(envInt("RELAY_PING_INTERVAL_SEC", 25, 5, 120)) * time.Second,
-		ReadTimeout:          time.Duration(envInt("RELAY_READ_TIMEOUT_SEC", 65, 15, 300)) * time.Second,
+		MaxFrameBytes:        envIntRange("RELAY_MAX_FRAME_BYTES", 1048576, 4096, 8*1048576),
+		QueueMaxPerPeer:      envIntRange("RELAY_QUEUE_MAX_PER_PEER", 32, 1, 256),
+		QueueMaxGlobal:       envIntRange("RELAY_QUEUE_MAX_GLOBAL", 1024, 16, 16384),
+		QueueTTL:             time.Duration(envIntRange("RELAY_QUEUE_TTL_SEC", 120, 10, 600)) * time.Second,
+		MaxPeers:             envIntRange("RELAY_MAX_PEERS", 1000, 10, 10000),
+		PingInterval:         time.Duration(envIntRange("RELAY_PING_INTERVAL_SEC", 25, 5, 120)) * time.Second,
+		ReadTimeout:          time.Duration(envIntRange("RELAY_READ_TIMEOUT_SEC", 65, 15, 300)) * time.Second,
 		WriteTimeout:         10 * time.Second,
-	}
-}
-
-func envBool(key string, fallback bool) bool {
-	raw := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
-	switch raw {
-	case "true", "1", "yes":
-		return true
-	case "false", "0", "no":
-		return false
-	default:
-		return fallback
 	}
 }
 
@@ -88,7 +70,7 @@ func envString(key, fallback string) string {
 	return val
 }
 
-func envInt(key string, fallback, minVal, maxVal int) int {
+func envIntRange(key string, fallback, minVal, maxVal int) int {
 	raw := strings.TrimSpace(os.Getenv(key))
 	if raw == "" {
 		return fallback
@@ -106,7 +88,7 @@ func envInt(key string, fallback, minVal, maxVal int) int {
 	return parsed
 }
 
-func normalizePath(path string) string {
+func normalizeRelayPath(path string) string {
 	if path == "" {
 		return "/p2p/v1/relay"
 	}
@@ -190,14 +172,14 @@ type queuedEnvelope struct {
 }
 
 type Hub struct {
-	cfg        Config
+	cfg        RelayConfig
 	mu         sync.Mutex
 	peers      map[string]*PeerConn
 	queues     map[string][]queuedEnvelope
 	totalQueue int
 }
 
-func NewHub(cfg Config) *Hub {
+func NewHub(cfg RelayConfig) *Hub {
 	return &Hub{
 		cfg:    cfg,
 		peers:  make(map[string]*PeerConn),
@@ -367,7 +349,7 @@ func (h *Hub) CloseAll() {
 	}
 }
 
-func checkAuthToken(r *http.Request, expected string, allowUnauthenticated bool) bool {
+func checkRelayAuthToken(r *http.Request, expected string, allowUnauthenticated bool) bool {
 	if expected == "" {
 		return allowUnauthenticated
 	}
@@ -581,7 +563,7 @@ func handleRelayTextMessage(hub *Hub, client *PeerConn, data []byte) {
 	}
 }
 
-func serveRelayConnection(hub *Hub, cfg Config, client *PeerConn, queued [][]byte) {
+func serveRelayConnection(hub *Hub, cfg RelayConfig, client *PeerConn, queued [][]byte) {
 	defer func() {
 		hub.Unregister(client)
 		client.close()
@@ -677,8 +659,7 @@ func serveRelayConnection(hub *Hub, cfg Config, client *PeerConn, queued [][]byt
 	wg.Wait()
 }
 
-func newRelayMux(cfg Config, hub *Hub) http.Handler {
-	mux := http.NewServeMux()
+func registerRelayRoutes(mux *http.ServeMux, cfg RelayConfig, hub *Hub) {
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		peers, queued := hub.Stats()
 		w.Header().Set("Content-Type", "application/json")
@@ -695,7 +676,7 @@ func newRelayMux(cfg Config, hub *Hub) http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if !checkAuthToken(r, cfg.AuthToken, cfg.AllowUnauthenticated) {
+		if !checkRelayAuthToken(r, cfg.AuthToken, cfg.AllowUnauthenticated) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -765,82 +746,10 @@ func newRelayMux(cfg Config, hub *Hub) http.Handler {
 
 		serveRelayConnection(hub, cfg, client, queued)
 	})
-	return mux
 }
 
-func runHealthcheck(listenAddr string) int {
-	host, port, err := net.SplitHostPort(listenAddr)
-	if err != nil || port == "" {
-		port = "8080"
-	}
-	if host == "" || host == "0.0.0.0" || host == "::" {
-		host = "127.0.0.1"
-	}
-	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get("http://" + net.JoinHostPort(host, port) + "/healthz")
-	if err != nil {
-		return 1
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode == http.StatusOK {
-		return 0
-	}
-	return 1
-}
-
-func main() {
-	healthcheckFlag := flag.Bool("healthcheck", false, "run local healthcheck probe and exit")
-	allowUnauthFlag := flag.Bool("allow-unauthenticated", false, "explicitly permit running without RELAY_AUTH_TOKEN")
-	flag.Parse()
-
-	cfg := loadConfigFromEnv()
-	if *allowUnauthFlag {
-		cfg.AllowUnauthenticated = true
-	}
-	if *healthcheckFlag {
-		os.Exit(runHealthcheck(cfg.ListenAddr))
-	}
-	if cfg.AuthToken == "" && !cfg.AllowUnauthenticated {
-		log.Fatalf("[wss-relay] Refusing to start with empty RELAY_AUTH_TOKEN (set RELAY_AUTH_TOKEN or pass --allow-unauthenticated / RELAY_ALLOW_UNAUTHENTICATED=true)")
-	}
-
-	hub := NewHub(cfg)
-	server := &http.Server{
-		Addr:              cfg.ListenAddr,
-		Handler:           newRelayMux(cfg, hub),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-
-	stopCleaner := make(chan struct{})
-	go func() {
-		ticker := time.NewTicker(30 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ticker.C:
-				hub.PruneExpired()
-			case <-stopCleaner:
-				return
-			}
-		}
-	}()
-
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		<-sigCh
-		close(stopCleaner)
-		hub.CloseAll()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := server.Shutdown(ctx); err != nil {
-			_ = server.Close()
-		}
-	}()
-
-	log.Printf("[wss-relay] Listening on %s (path=%s auth=%v maxFrame=%dB queueTTL=%s)",
-		cfg.ListenAddr, cfg.RelayPath, cfg.AuthToken != "", cfg.MaxFrameBytes, cfg.QueueTTL)
-	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Fatalf("[wss-relay] Server failed: %v", err)
-	}
+func newRelayMux(cfg RelayConfig, hub *Hub) http.Handler {
+	mux := http.NewServeMux()
+	registerRelayRoutes(mux, cfg, hub)
+	return withSecurityHeaders(withRequestLogging(mux))
 }

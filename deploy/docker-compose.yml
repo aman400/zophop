@@ -116,9 +116,9 @@ services:
         max-size: "5m"
         max-file: "2"
 
-  # 4. Tiny E2EE WebSocket Signaling Relay for Off-LAN/CGNAT Call & Chat Signaling
+  # 4. Tiny E2EE WebSocket Signaling Relay (same unified zophop binary in stateless relay-only mode)
   wss-relay:
-    image: ghcr.io/aman400/wss-relay:latest
+    image: ghcr.io/aman400/zophop:latest
     container_name: wss-relay
     restart: unless-stopped
     mem_limit: 32m
@@ -127,7 +127,10 @@ services:
     depends_on:
       - caddy
     environment:
-      RELAY_LISTEN_ADDR: ":8080"
+      PORT: "8080"
+      RELAY_ENABLED: "true"
+      BLOB_ENABLED: "false"
+      BACKUP_ENABLED: "false"
       RELAY_PATH: "/p2p/v1/relay"
       RELAY_AUTH_TOKEN: ${RELAY_AUTH_TOKEN:-}
       RELAY_MAX_FRAME_BYTES: ${RELAY_MAX_FRAME_BYTES:-1048576}
@@ -135,7 +138,7 @@ services:
       RELAY_QUEUE_TTL_SEC: ${RELAY_QUEUE_TTL_SEC:-120}
       TZ: ${TZ:-UTC}
     healthcheck:
-      test: ["CMD", "/zophop-wss-relay", "-healthcheck"]
+      test: ["CMD", "/zophop-server", "-healthcheck"]
       interval: 30s
       timeout: 3s
       retries: 3
@@ -205,6 +208,9 @@ services:
       BLOB_STORAGE_BACKEND: ${BLOB_STORAGE_BACKEND:-auto}
       BLOB_TTL_DAYS: ${BLOB_TTL_DAYS:-7}
       BACKUP_ENABLED: ${BACKUP_ENABLED:-true}
+      RELAY_ENABLED: ${RELAY_ENABLED:-false}
+      RELAY_PATH: ${RELAY_PATH:-/p2p/v1/relay}
+      RELAY_AUTH_TOKEN: ${RELAY_AUTH_TOKEN:-}
       BACKUP_STORAGE_BACKEND: ${BACKUP_STORAGE_BACKEND:-s3}
       BACKUP_RP_ID: ${BACKUP_RP_ID:-${ZOPHOP_DOMAIN:-${BLOB_DOMAIN:-localhost}}}
       BACKUP_MASTER_KEY: ${BACKUP_MASTER_KEY:-}

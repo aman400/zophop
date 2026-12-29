@@ -1,7 +1,5 @@
 package dev.zophop.feature.chat.ui
 
-import dev.zophop.plugin.immich.resolveValidatedConfig
-
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -15,6 +13,7 @@ import dev.zophop.data.ChatThreadSummary
 import dev.zophop.feature.chat.domain.ChatsViewModel
 import dev.zophop.feature.location.map.MapLibreStyleConfig
 import dev.zophop.feature.location.map.MapLibreStyleResolver
+import dev.zophop.plugin.immich.resolveValidatedConfig
 import dev.zophop.ui.chats.ChatDetailScreen
 import dev.zophop.ui.chats.ChatSortOption
 import dev.zophop.ui.chats.ChatThreadFilter

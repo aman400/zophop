@@ -174,6 +174,8 @@ dependencies {
     implementation(project(":plugins:immich-kmp"))
     implementation(project(":plugins:notification"))
     implementation(project(":plugins:p2p"))
+    implementation(project(":external:telegram-kmp"))
+    implementation(project(":external:smtp-kmp"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.fragment.ktx)

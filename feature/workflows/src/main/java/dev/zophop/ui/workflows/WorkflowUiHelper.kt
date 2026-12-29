@@ -145,6 +145,14 @@ object WorkflowUiHelper {
                     put("title", "ZopHop Notification")
                     put("body", "\${body}")
                 }.toString()
+            type.contains("COMPANION_NOTIFICATION_ACTION", ignoreCase = true) ->
+                buildJsonObject {
+                    put("targetPeerId", "ALL")
+                    put("title", "ZopHop Alert")
+                    put("body", "\${body}")
+                    put("otpCode", "")
+                    put("playSound", "true")
+                }.toString()
             type.contains("MESSAGE_SINK_ACTION", ignoreCase = true) ->
                 buildJsonObject {
                     put("chatTitle", "\${sender}")

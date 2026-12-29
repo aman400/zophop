@@ -39,11 +39,16 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             api(project(":core:model"))
+            api(project(":core:data-kmp"))
             api(compose.runtime)
             api(compose.foundation)
             api(compose.material3)
             api(compose.materialIconsExtended)
             api(compose.ui)
+        }
+
+        commonTest.dependencies {
+            implementation(libs.kotlin.test)
         }
 
         val jvmAndroidMain =

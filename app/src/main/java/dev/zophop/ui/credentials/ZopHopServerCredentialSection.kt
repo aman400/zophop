@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.Info
@@ -85,6 +86,7 @@ import androidx.compose.ui.unit.dp
 import dev.zophop.data.DatabaseEncryption
 import dev.zophop.domain.model.AppJson
 import dev.zophop.domain.model.Credential
+import dev.zophop.domain.model.CredentialType
 import dev.zophop.feature.backup.BackupEnvelopeCrypto
 import dev.zophop.feature.backup.BackupKeyEnvelope
 import dev.zophop.feature.backup.CloudBackupClient
@@ -152,6 +154,7 @@ fun ZopHopServerCredentialSection(
     var isErrorStatus by remember { mutableStateOf(false) }
     var isBusy by remember { mutableStateOf(false) }
     var showResetKeyConfirm by remember { mutableStateOf(false) }
+    var showHealthcheckTerminal by remember { mutableStateOf(false) }
     var infoDialogContent by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     fun setStatus(message: String, error: Boolean = false) {
@@ -214,9 +217,9 @@ fun ZopHopServerCredentialSection(
                         step = BackupSetupStep.SETUP_MODE
                         setStatus("Connected! Choose how to protect your backups.")
                     }
-                    existingEnv.keyMode == CloudEnvelopeResponse.KEY_MODE_SERVER_MANAGED &&
-                        existingEnv.serverBrkBase64.isNotBlank() -> {
-                        val brk = withContext(Dispatchers.Default) { Base64.decode(existingEnv.serverBrkBase64, Base64.DEFAULT) }
+                    isServerManagedEnvelope(existingEnv) -> {
+                        val env = requireNotNull(existingEnv)
+                        val brk = withContext(Dispatchers.Default) { Base64.decode(env.serverBrkBase64, Base64.DEFAULT) }
                         try {
                             saveAndEnterConnected(
                                 brk = brk,
@@ -439,16 +442,36 @@ fun ZopHopServerCredentialSection(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
-                ZopHopDashboardButton(
-                    serverUrl = serverUrl,
-                    onOpenDashboard = {
-                        val dashUrl = "${serverUrl.trimEnd('/')}/account"
-                        runCatching { uriHandler.openUri(dashUrl) }
-                            .onFailure { setStatus("Could not open browser: ${it.message}", error = true) }
-                    },
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ZopHopHealthcheckButton(
+                        serverUrl = serverUrl,
+                        onCheckHealth = { showHealthcheckTerminal = true },
+                        modifier = Modifier.weight(1f),
+                    )
+                    ZopHopDashboardButton(
+                        serverUrl = serverUrl,
+                        onOpenDashboard = {
+                            val dashUrl = "${serverUrl.trimEnd('/')}/account"
+                            runCatching { uriHandler.openUri(dashUrl) }
+                                .onFailure { setStatus("Could not open browser: ${it.message}", error = true) }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
+    }
+
+    if (showHealthcheckTerminal) {
+        ZopHopHealthcheckSheet(
+            credentialDataMap = credentialDataMap,
+            serverToken = serverToken,
+            onCompleted = { report -> setStatus(report.summary, error = !report.ok) },
+            onDismiss = { showHealthcheckTerminal = false },
+        )
     }
 
     ZopHopCredentialDialogs(
@@ -465,15 +488,57 @@ fun ZopHopServerCredentialSection(
     )
 }
 
+private fun isServerManagedEnvelope(env: CloudEnvelopeResponse?): Boolean =
+    env != null &&
+        env.keyMode == CloudEnvelopeResponse.KEY_MODE_SERVER_MANAGED &&
+        env.serverBrkBase64.isNotBlank()
+
+@Composable
+private fun ZopHopHealthcheckSheet(
+    credentialDataMap: Map<String, String>,
+    serverToken: String,
+    onCompleted: (dev.zophop.domain.engine.CredentialHealthcheckReport) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val resolvedDataMap =
+        remember(credentialDataMap, serverToken) {
+            if (serverToken.isNotBlank()) credentialDataMap + ("token" to serverToken) else credentialDataMap
+        }
+    CredentialHealthcheckTerminalSheet(
+        credentialType = CredentialType.BLOB_AUTH,
+        credentialDataMap = resolvedDataMap,
+        onCompleted = onCompleted,
+        onDismiss = onDismiss,
+    )
+}
+
+@Composable
+private fun ZopHopHealthcheckButton(
+    serverUrl: String,
+    onCheckHealth: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    OutlinedButton(
+        enabled = serverUrl.isNotBlank(),
+        onClick = onCheckHealth,
+        modifier = modifier,
+    ) {
+        Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(modifier = Modifier.width(6.dp))
+        Text("Check Health", maxLines = 1)
+    }
+}
+
 @Composable
 private fun ZopHopDashboardButton(
     serverUrl: String,
     onOpenDashboard: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     OutlinedButton(
         enabled = serverUrl.isNotBlank(),
         onClick = onOpenDashboard,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier,
     ) {
         Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
         Spacer(modifier = Modifier.width(6.dp))

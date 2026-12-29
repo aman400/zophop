@@ -160,6 +160,7 @@ class DesktopAppContainer(
     val locationManager: DesktopLocationManager
     val companionClient: DesktopCompanionClient
     val notificationManager: DesktopNotificationManager
+    val notificationHistoryStore: DesktopNotificationHistoryStore
     val preconditionEvaluator: PreconditionEvaluator
     val workflowEngine: WorkflowEngine
     val callMediaEngine: DesktopCallMediaEngine
@@ -208,6 +209,7 @@ class DesktopAppContainer(
         vaultAuthManager = DesktopVaultAuthManager(settingsStorage)
         val initialSettings = settingsRepository.getSettings()
         activeStorageDir = DesktopCompanionClient.resolveActiveStorageDir(appDir, initialSettings).apply { mkdirs() }
+        notificationHistoryStore = DesktopNotificationHistoryStore(activeStorageDir)
         mediaDir = File(activeStorageDir, "media").apply { mkdirs() }
         profileDir = File(activeStorageDir, "profiles").apply { mkdirs() }
         database = createJvmAppDatabase(File(activeStorageDir, "zophop_db.sqlite").absolutePath)

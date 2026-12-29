@@ -1,5 +1,7 @@
 package dev.zophop.plugin.telegram
 
+import dev.zophop.domain.model.CredentialType
+import dev.zophop.domain.model.NodeType
 import dev.zophop.domain.model.WorkflowNode
 import dev.zophop.domain.model.optString
 import dev.zophop.domain.model.parseJsonObjectSafe
@@ -177,6 +179,8 @@ private fun extractTokenFromConfigJson(cred: Any): String? =
     }
 
 object TelegramPluginModule : NodePluginModule {
+    const val TYPE_ID_TELEGRAM_ACTION = NodeType.TELEGRAM_ACTION
+    const val CREDENTIAL_TYPE_TELEGRAM_AUTH = CredentialType.TELEGRAM_AUTH
     override val moduleId: String = "telegram-plugin-module"
 
     override fun createExecutor(
@@ -211,16 +215,16 @@ object TelegramPluginModule : NodePluginModule {
     override fun getManifests(): List<NodePluginManifest> =
         listOf(
             NodePluginManifest(
-                typeId = "dev.zophop.plugin.telegram.TELEGRAM_ACTION",
+                typeId = TYPE_ID_TELEGRAM_ACTION,
                 displayName = "Telegram Notification",
                 description = "Sends formatted notifications and alerts to a Telegram chat via Bot API",
                 category = NodeCategory.ACTION,
                 iconResName = "ic_node_telegram",
-                requiredCredentialType = "TELEGRAM_AUTH",
+                requiredCredentialType = CREDENTIAL_TYPE_TELEGRAM_AUTH,
                 defaultConfigJson = """{"messageTemplate":"${'$'}{body}"}""",
                 credentialSpec =
                     CredentialSpec(
-                        typeId = "TELEGRAM_AUTH",
+                        typeId = CREDENTIAL_TYPE_TELEGRAM_AUTH,
                         displayName = "Telegram Bot Token",
                         description = "Telegram Bot Token provided by @BotFather",
                         fields =

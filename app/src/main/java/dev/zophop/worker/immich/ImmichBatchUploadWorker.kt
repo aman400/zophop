@@ -17,9 +17,9 @@ import dev.zophop.data.ChatMediaStore
 import dev.zophop.data.ChatMessageType
 import dev.zophop.data.CredentialRepository
 import dev.zophop.data.SettingsRepository
-import dev.zophop.plugin.immich.ImmichClient
 import dev.zophop.plugin.immich.ImmichBulkCheckItem
 import dev.zophop.plugin.immich.ImmichBulkCheckResult
+import dev.zophop.plugin.immich.ImmichClient
 import dev.zophop.plugin.immich.ImmichConnectionConfig
 import dev.zophop.plugin.immich.ImmichMediaSyncStore
 import dev.zophop.plugin.immich.ImmichPendingUpload

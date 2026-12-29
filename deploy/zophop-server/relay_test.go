@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"crypto/rand"
-	"encoding/binary"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -96,8 +95,7 @@ func readServerText(t *testing.T, br *bufio.Reader, conn net.Conn) RelayFrame {
 }
 
 func TestRelayLiveDeliveryAndOfflineQueueFlush(t *testing.T) {
-	cfg := Config{
-		ListenAddr:      ":0",
+	cfg := RelayConfig{
 		RelayPath:       "/p2p/v1/relay",
 		AuthToken:       "secret-token",
 		MaxFrameBytes:   1048576,
@@ -173,12 +171,10 @@ func TestRelayLiveDeliveryAndOfflineQueueFlush(t *testing.T) {
 	if stats.ConnectedPeers != 2 || stats.QueuedEnvelopes != 0 {
 		t.Fatalf("unexpected stats: %+v", stats)
 	}
-	_ = binary.BigEndian
 }
 
 func TestRelayRejectsEmptyTokenByDefault(t *testing.T) {
-	cfg := Config{
-		ListenAddr:      ":0",
+	cfg := RelayConfig{
 		RelayPath:       "/p2p/v1/relay",
 		AuthToken:       "",
 		MaxFrameBytes:   1048576,

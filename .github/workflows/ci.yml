@@ -41,8 +41,6 @@ jobs:
             :desktopApp:compileKotlinDesktop \
             :desktopApp:desktopTest \
             :app:assembleDebug \
-            :external:telegram:assembleDebug \
-            :external:smtp:assembleDebug \
             :core:plugin-api:assembleRelease \
             :core:model:assembleRelease \
             --build-cache --parallel --stacktrace
@@ -53,8 +51,6 @@ jobs:
           name: zophop-ci-artifacts
           path: |
             app/build/outputs/apk/debug/*.apk
-            external/telegram/build/outputs/apk/debug/*.apk
-            external/smtp/build/outputs/apk/debug/*.apk
             core/plugin-api/build/outputs/aar/*.aar
             core/model/build/outputs/aar/*.aar
 
@@ -65,8 +61,8 @@ jobs:
           name: test-reports
           path: '**/build/reports/tests/'
 
-  relay-and-blob:
-    name: Test & Build WSS Relay and ZopHop Server
+  zophop-server:
+    name: Test & Build ZopHop Server
     runs-on: ubuntu-latest
 
     steps:
@@ -80,23 +76,12 @@ jobs:
           cache: true
           cache-dependency-path: deploy/zophop-server/go.sum
 
-      - name: Run WSS Relay Tests
-        working-directory: deploy/wss-relay
-        run: go test -v -race ./...
-
       - name: Run ZopHop Server Tests
         working-directory: deploy/zophop-server
         run: go test -v -race ./...
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
-
-      - name: Verify WSS Relay Docker Build
-        uses: docker/build-push-action@v6
-        with:
-          context: deploy/wss-relay
-          file: deploy/wss-relay/Dockerfile
-          push: false
 
       - name: Verify ZopHop Server Docker Build
         uses: docker/build-push-action@v6

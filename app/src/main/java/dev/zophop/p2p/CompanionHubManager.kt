@@ -20,6 +20,8 @@ import dev.zophop.data.CompanionRepository
 import dev.zophop.data.CredentialRepository
 import dev.zophop.data.PeerProfileImageStore
 import dev.zophop.data.SettingsRepository
+import dev.zophop.domain.engine.executors.CompanionNotificationDispatchRequest
+import dev.zophop.domain.engine.executors.CompanionNotificationDispatchResult
 import dev.zophop.domain.model.AppJson
 import dev.zophop.domain.model.CredentialType
 import dev.zophop.plugin.p2p.CompanionCallEventPacket
@@ -34,6 +36,7 @@ import dev.zophop.plugin.p2p.CompanionEventType
 import dev.zophop.plugin.p2p.CompanionMediaRequest
 import dev.zophop.plugin.p2p.CompanionMediaResponse
 import dev.zophop.plugin.p2p.CompanionMessageSnapshot
+import dev.zophop.plugin.p2p.CompanionNotificationPayload
 import dev.zophop.plugin.p2p.CompanionPairConfirmPacket
 import dev.zophop.plugin.p2p.CompanionPeerSummary
 import dev.zophop.plugin.p2p.CompanionPresencePacket
@@ -166,6 +169,91 @@ class CompanionHubManager
         }
 
         fun hasActiveCompanions(): Boolean = knownCompanionIds.isNotEmpty()
+
+        suspend fun sendCompanionNotification(
+            request: CompanionNotificationDispatchRequest,
+        ): CompanionNotificationDispatchResult {
+            val activeDevices = companionRepository.getActiveDevices()
+            val targets =
+                if (request.targetPeerId.isBlank() || request.targetPeerId.equals("ALL", ignoreCase = true)) {
+                    activeDevices
+                } else {
+                    activeDevices.filter { it.desktopPeerId.equals(request.targetPeerId, ignoreCase = true) }
+                }
+            val validationError =
+                when {
+                    activeDevices.isEmpty() -> "No active linked companion devices"
+                    targets.isEmpty() ->
+                        "Selected companion device '${request.targetPeerId}' is not linked or has been revoked"
+                    else -> null
+                }
+            if (validationError != null) {
+                return CompanionNotificationDispatchResult(
+                    ok = false,
+                    error = validationError,
+                )
+            }
+
+            val localIdentity = runCatching { P2pIdentityStore.ensureLocalIdentity(credentialRepository) }.getOrNull()
+            val payload =
+                CompanionNotificationPayload(
+                    title = request.title,
+                    body = request.body,
+                    workflowId = request.workflowId,
+                    workflowName = request.workflowName,
+                    sourceDeviceName = localIdentity?.deviceName.orEmpty(),
+                    playSound = request.playSound,
+                    otpCode = request.otpCode,
+                )
+            val payloadJson = AppJson.encodeToString(payload)
+
+            val deliveredTargets = mutableListOf<String>()
+            val errors = mutableListOf<String>()
+
+            targets.forEach { dev ->
+                val label = dev.deviceName.ifBlank { dev.desktopPeerId.take(12) }
+                val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, dev.desktopPeerId)
+                if (peer == null) {
+                    errors.add("$label: peer credentials missing")
+                    return@forEach
+                }
+                val event =
+                    CompanionEventPacket(
+                        seq = 0L,
+                        epochId = epochId,
+                        eventType = CompanionEventType.COMPANION_NOTIFICATION,
+                        entityId = payload.notificationId,
+                        targetPeerId = dev.desktopPeerId,
+                        payloadJson = payloadJson,
+                        timestampMs = payload.timestampMs,
+                    )
+                val delivery =
+                    p2pServiceManager.sendDirectChatMessage(
+                        peer = peer,
+                        body = AppJson.encodeToString(event),
+                        topic = P2pConstants.COMPANION_EVENT_TOPIC,
+                        messageId = UUID.randomUUID().toString(),
+                        timeoutSecondsOverride = 12L,
+                    )
+                if (delivery.isSuccess) {
+                    deliveredTargets.add(label)
+                } else {
+                    errors.add("$label: ${delivery.exceptionOrNull()?.message ?: "delivery failed"}")
+                }
+            }
+
+            return if (deliveredTargets.isNotEmpty()) {
+                CompanionNotificationDispatchResult(
+                    ok = true,
+                    deliveredTargets = deliveredTargets,
+                )
+            } else {
+                CompanionNotificationDispatchResult(
+                    ok = false,
+                    error = errors.joinToString("; ").ifBlank { "Failed to deliver companion notification" },
+                )
+            }
+        }
 
         val chatMutationListener: ChatMutationListener =
             object : ChatMutationListener {
@@ -1088,18 +1176,22 @@ class CompanionHubManager
             cmd: CompanionCommandPacket,
         ): CompanionCommandAck {
             requireCap(caps, CompanionCapability.CHAT_SEND)
-            if (cmd.emoji.trim().isBlank()) {
-                return CompanionCommandAck(cmd.commandId, ok = false, error = "Emoji is required")
-            }
             val targetMsg =
-                chatRepository.getMessageById(cmd.messageId)
-                    ?: return CompanionCommandAck(cmd.commandId, ok = false, error = "Message not found")
-            p2pServiceManager.toggleMessageReaction(
-                message = targetMsg,
-                emoji = cmd.emoji,
-                targetPeerId = targetMsg.targetPeerId,
-            )
-            return CompanionCommandAck(cmd.commandId, ok = true, canonicalMessageId = cmd.messageId)
+                if (cmd.emoji.trim().isBlank()) null else chatRepository.getMessageById(cmd.messageId)
+            return when {
+                cmd.emoji.trim().isBlank() ->
+                    CompanionCommandAck(cmd.commandId, ok = false, error = "Emoji is required")
+                targetMsg == null ->
+                    CompanionCommandAck(cmd.commandId, ok = false, error = "Message not found")
+                else -> {
+                    p2pServiceManager.toggleMessageReaction(
+                        message = targetMsg,
+                        emoji = cmd.emoji,
+                        targetPeerId = targetMsg.targetPeerId,
+                    )
+                    CompanionCommandAck(cmd.commandId, ok = true, canonicalMessageId = cmd.messageId)
+                }
+            }
         }
 
         private suspend fun executeDeleteCommand(

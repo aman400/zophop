@@ -1,8 +1,5 @@
 package dev.zophop.ui.credentials
 
-import dev.zophop.BuildConfig
-import dev.zophop.plugin.immich.ImmichCredentialSection
-
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -29,11 +26,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -71,8 +71,14 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.zophop.BuildConfig
 import dev.zophop.core.ui.components.BiometricAuthHelper
 import dev.zophop.core.ui.components.CredentialBottomSheet
+import dev.zophop.core.ui.components.TerminalLogBottomSheet
+import dev.zophop.core.ui.components.TerminalLogLevel
+import dev.zophop.core.ui.components.TerminalLogLine
+import dev.zophop.core.ui.components.TerminalProtocol
+import dev.zophop.core.ui.components.TerminalStatItem
 import dev.zophop.domain.engine.plugin.CredentialSpecRegistry
 import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.CredentialType
@@ -80,6 +86,7 @@ import dev.zophop.domain.model.Workflow
 import dev.zophop.domain.model.optString
 import dev.zophop.domain.model.parseJsonObjectSafe
 import dev.zophop.p2p.P2pServerStatus
+import dev.zophop.plugin.immich.ImmichCredentialSection
 import dev.zophop.plugin.p2p.P2pIdentityStore
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.ui.MainViewModel
@@ -525,7 +532,25 @@ fun CredentialsScreen(
                         )
                     }
                     selectedTypeId.equals(CredentialType.IMMICH_AUTH, ignoreCase = true) -> {
-                        ImmichCredentialSection(credentialDataMap = dataMap, allowDebugHttp = BuildConfig.DEBUG)
+                        var showImmichTerminal by remember { mutableStateOf(false) }
+                        ImmichCredentialSection(
+                            credentialDataMap = dataMap,
+                            allowDebugHttp = BuildConfig.DEBUG,
+                            onTestWithTerminal = { _, _ -> showImmichTerminal = true },
+                        )
+                        if (showImmichTerminal) {
+                            CredentialHealthcheckTerminalSheet(
+                                credentialType = selectedTypeId,
+                                credentialDataMap = dataMap,
+                                onDismiss = { showImmichTerminal = false },
+                            )
+                        }
+                    }
+                    dev.zophop.domain.engine.CredentialHealthChecker.supportsHealthcheck(selectedTypeId) -> {
+                        CredentialHealthcheckSection(
+                            credentialType = selectedTypeId,
+                            credentialDataMap = dataMap,
+                        )
                     }
                 }
             },
@@ -623,7 +648,25 @@ fun CredentialsScreen(
                         )
                     }
                     selectedTypeId.equals(CredentialType.IMMICH_AUTH, ignoreCase = true) -> {
-                        ImmichCredentialSection(credentialDataMap = dataMap, allowDebugHttp = BuildConfig.DEBUG)
+                        var showImmichTerminal by remember { mutableStateOf(false) }
+                        ImmichCredentialSection(
+                            credentialDataMap = dataMap,
+                            allowDebugHttp = BuildConfig.DEBUG,
+                            onTestWithTerminal = { _, _ -> showImmichTerminal = true },
+                        )
+                        if (showImmichTerminal) {
+                            CredentialHealthcheckTerminalSheet(
+                                credentialType = selectedTypeId,
+                                credentialDataMap = dataMap,
+                                onDismiss = { showImmichTerminal = false },
+                            )
+                        }
+                    }
+                    dev.zophop.domain.engine.CredentialHealthChecker.supportsHealthcheck(selectedTypeId) -> {
+                        CredentialHealthcheckSection(
+                            credentialType = selectedTypeId,
+                            credentialDataMap = dataMap,
+                        )
                     }
                 }
             },
@@ -1098,4 +1141,184 @@ private fun LinkedCompanionsSection(context: android.content.Context) {
             context = context,
         )
     }
+}
+
+@Composable
+private fun CredentialHealthcheckSection(
+    credentialType: String,
+    credentialDataMap: Map<String, String>,
+) {
+    var showTerminalSheet by remember { mutableStateOf(false) }
+    var lastReport by remember(credentialType, credentialDataMap) {
+        mutableStateOf<dev.zophop.domain.engine.CredentialHealthcheckReport?>(null)
+    }
+
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Service Healthcheck",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Button(
+                onClick = { showTerminalSheet = true },
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Terminal,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(if (lastReport == null) "Check Health" else "Open Diagnostic Terminal")
+            }
+            lastReport?.let { report ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = if (report.ok) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
+                        contentDescription = null,
+                        tint = if (report.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "${report.summary} (${report.latencyMs}ms)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (report.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        }
+    }
+
+    if (showTerminalSheet) {
+        CredentialHealthcheckTerminalSheet(
+            credentialType = credentialType,
+            credentialDataMap = credentialDataMap,
+            onCompleted = { lastReport = it },
+            onDismiss = { showTerminalSheet = false },
+        )
+    }
+}
+
+private fun resolveHealthcheckProtocol(
+    upperType: String,
+    credentialDataMap: Map<String, String>,
+): TerminalProtocol =
+    when (upperType) {
+        CredentialType.SMTP_AUTH -> TerminalProtocol.SMTP
+        CredentialType.RELAY_AUTH -> TerminalProtocol.WSS
+        CredentialType.TELEGRAM_AUTH, CredentialType.TELEGRAM_BOT -> TerminalProtocol.TELEGRAM
+        "PING" -> TerminalProtocol.PING
+        else -> {
+            val url =
+                credentialDataMap["serverUrl"]
+                    ?: credentialDataMap["baseUrl"]
+                    ?: credentialDataMap["url"]
+                    ?: credentialDataMap["styleUrl"]
+                    ?: ""
+            if (url.trim().startsWith("http://", ignoreCase = true)) TerminalProtocol.HTTP else TerminalProtocol.HTTPS
+        }
+    }
+
+private fun resolveHealthcheckTargetHost(
+    upperType: String,
+    credentialDataMap: Map<String, String>,
+): String =
+    credentialDataMap["serverUrl"]
+        ?: credentialDataMap["relayUrl"]
+        ?: credentialDataMap["host"]
+        ?: credentialDataMap["smtpHost"]
+        ?: credentialDataMap["styleUrl"]
+        ?: credentialDataMap["url"]
+        ?: upperType
+
+private fun mapProbeLogLevel(line: String): TerminalLogLevel =
+    when {
+        line.contains("PASS:") -> TerminalLogLevel.SUCCESS
+        line.contains("FAIL:") -> TerminalLogLevel.ERROR
+        line.contains("> ") || line.contains("GET ") || line.contains("TCP ") || line.contains("TLS ") ->
+            TerminalLogLevel.COMMAND
+        else -> TerminalLogLevel.STDOUT
+    }
+
+@Composable
+fun CredentialHealthcheckTerminalSheet(
+    credentialType: String,
+    credentialDataMap: Map<String, String>,
+    onCompleted: ((dev.zophop.domain.engine.CredentialHealthcheckReport) -> Unit)? = null,
+    onDismiss: () -> Unit,
+) {
+    val upperType = credentialType.uppercase(java.util.Locale.ROOT)
+    val protocol = remember(upperType, credentialDataMap) { resolveHealthcheckProtocol(upperType, credentialDataMap) }
+    val targetHost = remember(upperType, credentialDataMap) { resolveHealthcheckTargetHost(upperType, credentialDataMap) }
+    val commandLine = "zophop-probe --protocol ${protocol.badge.lowercase(java.util.Locale.ROOT)} --type $upperType"
+
+    var runTrigger by remember { mutableIntStateOf(1) }
+    var isRunning by remember { mutableStateOf(true) }
+    var entries by remember { mutableStateOf<List<TerminalLogLine>>(emptyList()) }
+    var report by remember { mutableStateOf<dev.zophop.domain.engine.CredentialHealthcheckReport?>(null) }
+
+    LaunchedEffect(runTrigger) {
+        if (runTrigger <= 0) return@LaunchedEffect
+        isRunning = true
+        report = null
+        entries = emptyList()
+        val res =
+            dev.zophop.domain.engine.CredentialHealthChecker.checkHealthWithLogs(
+                type = credentialType,
+                dataMap = credentialDataMap,
+                onLog = { line ->
+                    entries = entries + TerminalLogLine(text = line, level = mapProbeLogLevel(line))
+                },
+            )
+        report = res
+        isRunning = false
+        onCompleted?.invoke(res)
+    }
+
+    val stats =
+        buildList {
+            add(TerminalStatItem("PROTOCOL", protocol.badge, TerminalLogLevel.COMMAND))
+            report?.let {
+                add(
+                    TerminalStatItem(
+                        label = "STATUS",
+                        value = if (it.ok) "PASS" else "FAIL",
+                        level = if (it.ok) TerminalLogLevel.SUCCESS else TerminalLogLevel.ERROR,
+                    ),
+                )
+                add(TerminalStatItem("LATENCY", "${it.latencyMs} ms", TerminalLogLevel.STDOUT))
+            } ?: run {
+                add(TerminalStatItem("STATUS", "PROBING", TerminalLogLevel.INFO))
+                add(TerminalStatItem("LATENCY", "--", TerminalLogLevel.INFO))
+            }
+        }
+
+    TerminalLogBottomSheet(
+        title = "$upperType Healthcheck",
+        subtitle = targetHost.ifBlank { null },
+        protocol = protocol,
+        commandLine = commandLine,
+        entries = entries,
+        isRunning = isRunning,
+        activeLineText = "Probing ${protocol.badge} endpoint...",
+        statusBadge = report?.let { it.ok to if (it.ok) "PASS" else "FAIL" },
+        stats = stats,
+        runAgainLabel = "Run Probe",
+        onRunAgain = { runTrigger++ },
+        onClear = {
+            entries = emptyList()
+            report = null
+        },
+        onDismiss = onDismiss,
+    )
 }

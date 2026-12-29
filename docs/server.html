@@ -108,8 +108,8 @@
                 </tr>
                 <tr>
                   <td><strong>wss-relay</strong></td>
-                  <td>Zero-knowledge WebSocket signaling relay (<code>/p2p/v1/relay</code>) for off-LAN &amp; CGNAT call/chat signaling.</td>
-                  <td><code>ghcr.io/aman400/wss-relay:latest</code></td>
+                  <td>Zero-knowledge WebSocket signaling relay (<code>/p2p/v1/relay</code>) for off-LAN &amp; CGNAT call/chat signaling (runs <code>zophop</code> in stateless relay-only mode).</td>
+                  <td><code>ghcr.io/aman400/zophop:latest</code></td>
                 </tr>
                 <tr>
                   <td><strong>coturn</strong></td>
@@ -216,7 +216,7 @@ S3_SECRET_ACCESS_KEY=change-me-to-a-strong-minio-password</pre>
                 <tr><td><code>ADMIN_EMAIL</code></td><td>Required (for Admin UI)</td><td><em>Empty</em></td><td>Administrator email bootstrapped on startup for <code>https://$ZOPHOP_DOMAIN/admin</code>.</td></tr>
                 <tr><td><code>ADMIN_PASSWORD</code></td><td>Required (or hash)</td><td><em>Empty</em></td><td>Plaintext admin password hashed with bcrypt on startup (or use <code>ADMIN_PASSWORD_HASH</code> / <code>-create-admin</code>).</td></tr>
                 <tr><td><code>ADMIN_PASSWORD_HASH</code></td><td>Optional</td><td><em>Empty</em></td><td>Precomputed bcrypt hash for the admin account (alternative to <code>ADMIN_PASSWORD</code>).</td></tr>
-                <tr><td><code>RELAY_AUTH_TOKEN</code></td><td>Optional (recommended)</td><td><em>Empty</em></td><td>Shared secret for <code>wss-relay</code>. Leave blank to allow unauthenticated WebSocket registration.</td></tr>
+                <tr><td><code>RELAY_AUTH_TOKEN</code></td><td>Required (for WSS relay)</td><td><em>Empty</em></td><td>Shared secret for <code>wss-relay</code>. Required when <code>RELAY_ENABLED=true</code> unless <code>RELAY_ALLOW_UNAUTHENTICATED=true</code> is set.</td></tr>
                 <tr><td><code>CERT_SYNC_CRON</code></td><td>Optional</td><td><code>0 */6 * * *</code></td><td>Cron schedule inside <code>cert-sync</code> to check for renewed Caddy certs and restart <code>coturn</code>.</td></tr>
                 <tr><td><code>TZ</code></td><td>Optional</td><td><code>UTC</code></td><td>Timezone for container logs and cron schedules.</td></tr>
               </tbody>
@@ -238,6 +238,7 @@ S3_SECRET_ACCESS_KEY=change-me-to-a-strong-minio-password</pre>
                 <tr><td><code>BLOB_ENABLED</code></td><td>Optional</td><td><code>true</code></td><td>Enables ephemeral encrypted &gt;1.5 MiB P2P file relay endpoints (<code>/upload*</code>, <code>/download/*</code>, <code>/blob/v1/*</code>).</td></tr>
                 <tr><td><code>BLOB_STORAGE_BACKEND</code></td><td>Optional</td><td><code>auto</code></td><td><code>auto</code> (uses <code>s3</code> presigned URLs when an external/separate MinIO or S3 <code>S3_ENDPOINT</code> is configured, else <code>local</code>), <code>s3</code>, or <code>local</code>.</td></tr>
                 <tr><td><code>BACKUP_ENABLED</code></td><td>Optional</td><td><code>true</code></td><td>Enables token-authenticated S3 encrypted chat &amp; media backup endpoints (<code>/backup/v1/*</code>).</td></tr>
+                <tr><td><code>RELAY_ENABLED</code></td><td>Optional</td><td><code>false</code> (on <code>zophop-server</code>)</td><td>Enables the embedded WebSocket signaling relay (<code>/p2p/v1/relay</code>). Set to <code>true</code> on the isolated <code>wss-relay</code> container by default.</td></tr>
                 <tr><td><code>BLOB_ALLOW_UNAUTHENTICATED</code></td><td>Optional</td><td><code>false</code></td><td>Set <code>true</code> only if you intentionally run without per-user authentication.</td></tr>
                 <tr><td><code>BLOB_TTL_DAYS</code></td><td>Optional</td><td><code>7</code> (in server)</td><td>Retention days before ephemeral P2P blobs expire (backups under <code>backups/</code> are never deleted by TTL cleanup).</td></tr>
                 <tr><td><code>BACKUP_RP_ID</code></td><td>Optional</td><td><code>ZOPHOP_DOMAIN</code></td><td>Domain host used when building dashboard, password-reset, and <code>zophop://server-setup</code> URLs.</td></tr>

@@ -9,6 +9,8 @@ object AndroidCoreExecutorFactory {
         when {
             typeId == CoreEngineNodesModule.SEND_NOTIFICATION_ACTION ||
                 typeId.endsWith(".${CoreEngineNodesModule.SEND_NOTIFICATION_ACTION}") -> SendNotificationExecutor()
+            typeId == CoreEngineNodesModule.COMPANION_NOTIFICATION_ACTION ||
+                typeId.endsWith(".${CoreEngineNodesModule.COMPANION_NOTIFICATION_ACTION}") -> CompanionNotificationExecutor()
             typeId == CoreEngineNodesModule.VPN_CHECK ||
                 typeId.endsWith(".${CoreEngineNodesModule.VPN_CHECK}") -> VpnCheckExecutor()
             typeId == CoreEngineNodesModule.GPS_CHECK ||

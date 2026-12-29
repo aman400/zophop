@@ -1,7 +1,5 @@
 package dev.zophop.desktop
 
-import dev.zophop.plugin.immich.ImmichClient
-
 import dev.zophop.data.AppSettings
 import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatDirection
@@ -16,6 +14,7 @@ import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.CredentialType
 import dev.zophop.feature.calls.domain.CallSignalCodec
 import dev.zophop.feature.calls.domain.P2pCallSignalPacket
+import dev.zophop.plugin.immich.ImmichClient
 import dev.zophop.plugin.p2p.CompanionCallEventPacket
 import dev.zophop.plugin.p2p.CompanionCallEventType
 import dev.zophop.plugin.p2p.CompanionCapability
@@ -28,6 +27,7 @@ import dev.zophop.plugin.p2p.CompanionEventType
 import dev.zophop.plugin.p2p.CompanionMediaRequest
 import dev.zophop.plugin.p2p.CompanionMediaResponse
 import dev.zophop.plugin.p2p.CompanionMessageSnapshot
+import dev.zophop.plugin.p2p.CompanionNotificationPayload
 import dev.zophop.plugin.p2p.CompanionPairConfirmPacket
 import dev.zophop.plugin.p2p.CompanionPeerSummary
 import dev.zophop.plugin.p2p.CompanionPlatform
@@ -953,6 +953,17 @@ class DesktopCompanionClient(
                 val payload = runCatching { AppJson.decodeFromString<FindMyDeviceStatePayload>(ev.payloadJson) }.getOrNull()
                 if (payload != null) {
                     _state.value = _state.value.copy(findMyDeviceRinging = payload.isRinging)
+                }
+            }
+            CompanionEventType.COMPANION_NOTIFICATION -> {
+                val payload = runCatching { AppJson.decodeFromString<CompanionNotificationPayload>(ev.payloadJson) }.getOrNull()
+                if (payload != null) {
+                    container.notificationHistoryStore.record(payload)
+                    container.notificationManager.notifyCompanionAlert(
+                        title = payload.title.ifBlank { "ZopHop Alert" },
+                        body = payload.body,
+                        playSound = payload.playSound,
+                    )
                 }
             }
             CompanionEventType.LIVE_LOCATION_UPDATE -> {

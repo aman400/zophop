@@ -554,7 +554,7 @@ private fun AudioBubbleTrailingBadge(
 }
 
 @Composable
-private fun ChatCallBubbleContent(
+internal fun ChatCallBubbleContent(
     payload: ChatRichPayload,
     fallbackBody: String,
     textColor: Color,
@@ -895,7 +895,7 @@ internal fun ChatTransferProgressOverlay(
 
 @Suppress("LongParameterList", "CyclomaticComplexMethod")
 @Composable
-private fun ChatVideoBubbleContent(
+internal fun ChatVideoBubbleContent(
     payload: ChatRichPayload,
     caption: String,
     textColor: Color,
@@ -940,7 +940,9 @@ private fun ChatVideoBubbleContent(
                     key2 = hasThumb,
                     key3 = isMediaReady,
                 ) {
-                    if (cachedThumb == null) {
+                    if (cachedThumb == null &&
+                        !ChatMediaBitmapCache.isKnownUndecodable(payload.mediaId, ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX)
+                    ) {
                         value = withContext(Dispatchers.IO) {
                             ChatMediaBitmapCache.loadPayloadBitmap(
                                 context = context,
@@ -1039,7 +1041,7 @@ private fun ChatVideoBubbleContent(
 
 @Suppress("LongParameterList")
 @Composable
-private fun ChatPhotoBubbleContent(
+internal fun ChatPhotoBubbleContent(
     payload: ChatRichPayload,
     caption: String,
     textColor: Color,
@@ -1067,7 +1069,9 @@ private fun ChatPhotoBubbleContent(
         key2 = hasThumb,
         key3 = isMediaReady,
     ) {
-        if (initialBitmap == null) {
+        if (initialBitmap == null &&
+            !ChatMediaBitmapCache.isKnownUndecodable(payload.mediaId, ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX)
+        ) {
             value =
                 withContext(Dispatchers.IO) {
                     ChatMediaBitmapCache.loadPayloadBitmap(
@@ -1179,7 +1183,7 @@ private fun ChatPhotoBubbleContent(
 
 @Suppress("LongParameterList", "CyclomaticComplexMethod")
 @Composable
-private fun ChatFileBubbleContent(
+internal fun ChatFileBubbleContent(
     payload: ChatRichPayload,
     caption: String,
     textColor: Color,
@@ -1427,7 +1431,7 @@ private fun ChatFileBubbleContent(
 }
 
 @Composable
-private fun ChatContactBubbleContent(
+internal fun ChatContactBubbleContent(
     payload: ChatRichPayload,
     textColor: Color,
     metaColor: Color,
@@ -1524,7 +1528,7 @@ private fun ChatContactBubbleContent(
 
 @Suppress("LongParameterList", "CyclomaticComplexMethod")
 @Composable
-private fun ChatLocationBubbleContent(
+internal fun ChatLocationBubbleContent(
     payload: ChatRichPayload,
     caption: String,
     textColor: Color,

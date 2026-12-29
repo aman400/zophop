@@ -21,6 +21,8 @@ object BuiltInPluginRegistry {
             "dev.zophop.plugin.call.CallPluginModule",
             "dev.zophop.plugin.gps.GpsPluginModule",
             "dev.zophop.plugin.p2p.P2pPluginModule",
+            "dev.zophop.plugin.telegram.TelegramPluginModule",
+            "dev.zophop.plugin.smtp.SmtpPluginModule",
         )
 
     private val registeredModules =

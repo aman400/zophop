@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Palette
@@ -144,6 +145,7 @@ import kotlin.time.Duration.Companion.seconds
 enum class DesktopTab {
     CHATS,
     CALLS,
+    NOTIFICATIONS,
     CREDENTIALS,
     SETTINGS,
 }
@@ -180,6 +182,7 @@ fun DesktopApp(
     val mirrorCall by container.companionClient.activeMirrorCall.collectAsState()
     val inAppToast by container.notificationManager.inAppToast.collectAsState()
     val totalUnread by container.chatRepository.getUnreadCountFlow().collectAsState(0)
+    val unreadNotifications by container.notificationHistoryStore.unreadCount.collectAsState()
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(totalUnread) {
@@ -316,6 +319,7 @@ fun DesktopApp(
                     DesktopNavigationRail(
                         selectedTab = selectedTab,
                         totalUnread = totalUnread,
+                        unreadNotifications = unreadNotifications,
                         localIdentity = localIdentity,
                         showCredentials = canViewCredentials,
                         showFindMyPhone = isCompanionLinked,
@@ -375,6 +379,11 @@ fun DesktopApp(
                                     },
                                 )
                             DesktopTab.CALLS -> DesktopCallsPane(container, onOpenChat = { selectedTab = DesktopTab.CHATS })
+                            DesktopTab.NOTIFICATIONS ->
+                                DesktopNotificationHistoryPane(
+                                    container = container,
+                                    timeFormat = timeFormat,
+                                )
                             DesktopTab.CREDENTIALS ->
                                 if (canViewCredentials) {
                                     DesktopCredentialsPane(container)
@@ -532,7 +541,11 @@ fun DesktopApp(
                                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
                                 .clickable {
                                     container.notificationManager.onToastClicked(toast)
-                                    if (toast.chatId.isNotBlank()) selectedTab = DesktopTab.CHATS
+                                    if (toast.chatId.isNotBlank()) {
+                                        selectedTab = DesktopTab.CHATS
+                                    } else if (toast.type == DesktopNotificationType.SYSTEM) {
+                                        selectedTab = DesktopTab.NOTIFICATIONS
+                                    }
                                     onActivateWindow()
                                 },
                     ) {
@@ -579,6 +592,7 @@ fun DesktopApp(
 private fun DesktopNavigationRail(
     selectedTab: DesktopTab,
     totalUnread: Int,
+    unreadNotifications: Int,
     localIdentity: dev.zophop.plugin.p2p.P2pIdentity?,
     showCredentials: Boolean,
     showFindMyPhone: Boolean,
@@ -619,6 +633,21 @@ private fun DesktopNavigationRail(
             selected = selectedTab == DesktopTab.CALLS,
             onClick = { onSelectTab(DesktopTab.CALLS) },
             icon = { Icon(Icons.Default.Call, contentDescription = "Calls") },
+        )
+        NavigationRailItem(
+            selected = selectedTab == DesktopTab.NOTIFICATIONS,
+            onClick = { onSelectTab(DesktopTab.NOTIFICATIONS) },
+            icon = {
+                BadgedBox(
+                    badge = {
+                        if (unreadNotifications > 0) {
+                            Badge { Text(if (unreadNotifications > 99) "99+" else unreadNotifications.toString()) }
+                        }
+                    },
+                ) {
+                    Icon(Icons.Default.Notifications, contentDescription = "Notifications")
+                }
+            },
         )
         if (showCredentials) {
             NavigationRailItem(

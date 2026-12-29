@@ -438,7 +438,7 @@ services:
 In Gotify Web UI → **Apps** → **Create Application** `ZopHop` → copy the generated `X-Gotify-Key` into ZopHop's Vault (`GOTIFY_AUTH`).
 
 #### Self-Hosted STUN/TURN, WSS Signaling, ZopHop Server & Wake Stack (`deploy/`)
-For off-LAN P2P audio/video calls, CGNAT signaling, encrypted >1.5 MiB fallback file transfers, and encrypted **Cloud & Chat Backups** (Server Token + S3/MinIO), ZopHop ships a ready-to-run Docker Compose stack in [deploy/README.md](deploy/README.md) pulling prebuilt multi-arch GHCR images (`ghcr.io/aman400/wss-relay:latest` and `ghcr.io/aman400/zophop:latest`) alongside `coturn`, `minio` (default S3-compatible object store), `ntfy`, `caddy` for automatic Let's Encrypt certificates, and a `cert-sync` cron sidecar:
+For off-LAN P2P audio/video calls, CGNAT signaling, encrypted >1.5 MiB fallback file transfers, and encrypted **Cloud & Chat Backups** (Server Token + S3/MinIO), ZopHop ships a ready-to-run Docker Compose stack in [deploy/README.md](deploy/README.md) pulling the unified multi-arch GHCR image (`ghcr.io/aman400/zophop:latest`, powering both `zophop-server` and `wss-relay`) alongside `coturn`, `minio` (default S3-compatible object store), `ntfy`, `caddy` for automatic Let's Encrypt certificates, and a `cert-sync` cron sidecar:
 
 ```bash
 cd deploy

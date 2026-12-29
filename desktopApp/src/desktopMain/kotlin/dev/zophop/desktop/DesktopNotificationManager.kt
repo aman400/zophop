@@ -338,6 +338,17 @@ class DesktopNotificationManager(
         )
     }
 
+    fun notifyCompanionAlert(
+        title: String,
+        body: String,
+        playSound: Boolean = true,
+    ) {
+        notifySystem(title = title, body = body)
+        if (playSound && soundEnabledProvider()) {
+            playMessageChimeAsync()
+        }
+    }
+
     fun sendTestNotification() {
         notifySystem(
             title = "ZopHop Notifications Enabled",

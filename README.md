@@ -56,7 +56,7 @@ Pair your own Android devices over Tailscale/WireGuard VPN or local Wi-Fi withou
 ### Security, Customization & Plugins
 - **Encrypted Credential Vault**: Store API tokens, passwords, and peer keys in Android KeyStore–backed storage, locked with biometrics/device PIN and protected against screenshots (`FLAG_SECURE`).
 - **Backups & Themes**: Export selective, password-encrypted `.zophop` backups, pick 12-hour or 24-hour timestamps, and choose from 7 themes including **Material You**.
-- **Self-Hosted Container Stack**: Deploy prebuilt multi-arch GHCR images (`ghcr.io/aman400/zophop:latest`, `ghcr.io/aman400/wss-relay:latest`) alongside `coturn`, `ntfy`, and `caddy` on a 1 GB VPS via [`deploy/docker-compose.yml`](deploy/docker-compose.yml).
+- **Self-Hosted Container Stack**: Deploy the unified multi-arch GHCR image (`ghcr.io/aman400/zophop:latest`, powering both `zophop-server` and `wss-relay`) alongside `coturn`, `ntfy`, and `caddy` on a 1 GB VPS via [`deploy/docker-compose.yml`](deploy/docker-compose.yml).
 - **External Plugin SDK**: Install standalone plugin APKs (`ZopHop-Telegram-Plugin-v4.6.0.apk`, `ZopHop-SMTP-Plugin-v4.6.0.apk`) or build your own using `com.github.aman400.zophop:plugin-api:v4.6.0` via JitPack.
 
 ---

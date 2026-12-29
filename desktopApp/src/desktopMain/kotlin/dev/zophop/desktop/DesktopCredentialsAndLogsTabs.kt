@@ -1,7 +1,5 @@
 package dev.zophop.desktop
 
-import dev.zophop.plugin.immich.ImmichClient
-
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
@@ -17,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -86,16 +85,16 @@ import androidx.compose.ui.unit.sp
 import dev.zophop.core.ui.formatShortDateTime
 import dev.zophop.core.ui.rememberUse24HourTime
 import dev.zophop.data.WorkflowExecutionLogEntity
+import dev.zophop.domain.engine.CredentialHealthChecker
 import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
 import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.CredentialType
 import dev.zophop.domain.model.Workflow
 import dev.zophop.plugin.api.ConfigFieldSpec
+import dev.zophop.plugin.immich.ImmichClient
 import dev.zophop.plugin.p2p.P2pIdentityStore
 import dev.zophop.ui.chats.peerChatId
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.util.UUID
 
 private val CREATABLE_CREDENTIAL_TYPES =
@@ -166,6 +165,7 @@ fun DesktopCredentialsPane(container: DesktopAppContainer) {
     var isCreatingNew by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<Credential?>(null) }
     var pingStatus by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var pingLogs by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
     var isPinging by remember { mutableStateOf(false) }
     val authManager = container.vaultAuthManager
     val isVaultUnlocked by authManager.isVaultUnlocked.collectAsState()
@@ -470,14 +470,30 @@ fun DesktopCredentialsPane(container: DesktopAppContainer) {
                             linkedPreconditionCount = linkedPreconditionCounts[selectedCredential.id] ?: 0,
                             isPinging = isPinging,
                             pingStatus = pingStatus?.takeIf { it.first == selectedCredential.id }?.second,
+                            pingLogs = pingLogs[selectedCredential.id].orEmpty(),
+                            onClearPingLogs = { pingLogs = pingLogs - selectedCredential.id },
                             onPingPeer =
                                 if (isPeer) {
                                     {
                                         isPinging = true
+                                        val startMs = System.currentTimeMillis()
                                         scope.launch {
                                             try {
                                                 val peer = P2pIdentityStore.credentialToPeer(selectedCredential)
+                                                val existing = pingLogs[selectedCredential.id].orEmpty()
+                                                val endpointDesc =
+                                                    selectedCredential.dataMap["endpoints"]?.takeIf { it.isNotBlank() }
+                                                        ?: peer.peerId.take(12)
+                                                val preLogs = existing + "[+0ms] Pinging ${peer.name.ifBlank { peer.deviceName }} ($endpointDesc)..."
+                                                pingLogs = pingLogs + (selectedCredential.id to preLogs)
                                                 val res = container.pingPeer(peer)
+                                                val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
+                                                val line =
+                                                    res.fold(
+                                                        onSuccess = { (label, ms) -> "[+${elapsed}ms] PASS: Reachable: $label (${ms}ms)" },
+                                                        onFailure = { err -> "[+${elapsed}ms] FAIL: ${err.message.orEmpty().ifBlank { "Unreachable" }}" },
+                                                    )
+                                                pingLogs = pingLogs + (selectedCredential.id to (preLogs + line))
                                                 pingStatus =
                                                     selectedCredential.id to
                                                     res.fold(
@@ -641,6 +657,8 @@ private fun CredentialDetailEditorPane(
     linkedPreconditionCount: Int = 0,
     isPinging: Boolean = false,
     pingStatus: String? = null,
+    pingLogs: List<String> = emptyList(),
+    onClearPingLogs: () -> Unit = {},
     onPingPeer: (() -> Unit)? = null,
 ) {
     val isNew = initial == null
@@ -821,6 +839,13 @@ private fun CredentialDetailEditorPane(
                     Text(status, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
                 }
             }
+            if (pingLogs.isNotEmpty()) {
+                DesktopHealthcheckTerminalLogBox(
+                    logs = pingLogs,
+                    onCopy = { clipboard.setText(AnnotatedString(pingLogs.joinToString("\n"))) },
+                    onClear = onClearPingLogs,
+                )
+            }
 
             OutlinedCard(
                 shape = RoundedCornerShape(16.dp),
@@ -847,20 +872,12 @@ private fun CredentialDetailEditorPane(
                         OutlinedTextField(
                             value = name,
                             onValueChange = { name = it },
-                            label = { Text("Credential Name") },
+                            label = { Text("Credential Name *") },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
                             shape = RoundedCornerShape(10.dp),
                         )
                     } else {
-                        CredentialFieldReadOnlyRow(
-                            label = "Credential Name",
-                            value = initial?.name.orEmpty(),
-                            isSecret = false,
-                            isRevealed = true,
-                            onToggleReveal = {},
-                            onCopy = { clipboard.setText(AnnotatedString(initial?.name.orEmpty())) },
-                        )
                         CredentialFieldReadOnlyRow(
                             label = "Type",
                             value = friendlyCredentialTypeLabel(selectedType),
@@ -868,6 +885,14 @@ private fun CredentialDetailEditorPane(
                             isRevealed = true,
                             onToggleReveal = {},
                             onCopy = { clipboard.setText(AnnotatedString(friendlyCredentialTypeLabel(selectedType))) },
+                        )
+                        CredentialFieldReadOnlyRow(
+                            label = "Credential Name",
+                            value = initial?.name.orEmpty(),
+                            isSecret = false,
+                            isRevealed = true,
+                            onToggleReveal = {},
+                            onCopy = { clipboard.setText(AnnotatedString(initial?.name.orEmpty())) },
                         )
                     }
                 }
@@ -890,9 +915,18 @@ private fun CredentialDetailEditorPane(
                                 selectedType.equals(CredentialType.P2P_PEER, ignoreCase = true) ||
                                     selectedType.equals(CredentialType.P2P_IDENTITY, ignoreCase = true)
                             val isLockedPeerId = !isNew && isP2pIdentityType && field.key == "peerId"
+                            val isRequired =
+                                !field.label.contains("optional", ignoreCase = true) &&
+                                    field.tooltip?.contains("optional", ignoreCase = true) != true
+                            val displayLabel =
+                                if (isRequired && !isLockedPeerId && !field.label.trimEnd().endsWith("*")) {
+                                    "${field.label} *"
+                                } else {
+                                    field.label
+                                }
                             if (isEditing && !isLockedPeerId) {
                                 CredentialFieldEditorRow(
-                                    label = field.label,
+                                    label = displayLabel,
                                     value = rawVal,
                                     placeholder = textSpec?.placeholder,
                                     tooltip = field.tooltip,
@@ -920,7 +954,7 @@ private fun CredentialDetailEditorPane(
                         val rawVal = fieldValues["token"].orEmpty()
                         if (isEditing) {
                             CredentialFieldEditorRow(
-                                label = "Secret / Token",
+                                label = "Secret / Token *",
                                 value = rawVal,
                                 placeholder = null,
                                 tooltip = null,
@@ -948,7 +982,149 @@ private fun CredentialDetailEditorPane(
 
             if (selectedType.equals(CredentialType.IMMICH_AUTH, ignoreCase = true)) {
                 DesktopImmichCredentialSection(credentialDataMap = currentDataMap)
+            } else if (CredentialHealthChecker.supportsHealthcheck(selectedType)) {
+                DesktopCredentialHealthcheckSection(
+                    credentialType = selectedType,
+                    credentialDataMap = currentDataMap,
+                )
             }
+        }
+    }
+}
+
+@Composable
+private fun DesktopCredentialHealthcheckSection(
+    credentialType: String,
+    credentialDataMap: Map<String, String>,
+) {
+    val scope = rememberCoroutineScope()
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    var isTesting by remember(credentialType, credentialDataMap) { mutableStateOf(false) }
+    var testStatus by remember(credentialType, credentialDataMap) { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var healthLogs by remember(credentialType, credentialDataMap) { mutableStateOf<List<String>>(emptyList()) }
+
+    OutlinedCard(
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CheckCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "Service Healthcheck",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Button(
+                onClick = {
+                    isTesting = true
+                    testStatus = null
+                    scope.launch {
+                        val report = CredentialHealthChecker.checkHealthWithLogs(credentialType, credentialDataMap)
+                        isTesting = false
+                        testStatus = report.ok to report.summary
+                        healthLogs = healthLogs + report.logs
+                    }
+                },
+                enabled = !isTesting,
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                if (isTesting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Checking…")
+                } else {
+                    Text("Check Health")
+                }
+            }
+            testStatus?.let { (ok, msg) ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = if (ok) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
+                        contentDescription = null,
+                        tint = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+            if (healthLogs.isNotEmpty()) {
+                DesktopHealthcheckTerminalLogBox(
+                    logs = healthLogs,
+                    onCopy = { clipboard.setText(AnnotatedString(healthLogs.joinToString("\n"))) },
+                    onClear = { healthLogs = emptyList() },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopHealthcheckTerminalLogBox(
+    logs: List<String>,
+    onCopy: () -> Unit,
+    onClear: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = androidx.compose.ui.graphics.Color(0xFF0E141B),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Healthcheck Logs",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = androidx.compose.ui.graphics.Color(0xFF8FA4B8),
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = onCopy, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                        Text("Copy", fontSize = 11.sp, color = androidx.compose.ui.graphics.Color(0xFF9EC5FE))
+                    }
+                    TextButton(onClick = onClear, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                        Text("Clear", fontSize = 11.sp, color = androidx.compose.ui.graphics.Color(0xFF8FA4B8))
+                    }
+                }
+            }
+            Text(
+                text = logs.joinToString("\n"),
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                ),
+                color = androidx.compose.ui.graphics.Color(0xFFD5E1EC),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(rememberScrollState()),
+            )
         }
     }
 }
@@ -956,8 +1132,10 @@ private fun CredentialDetailEditorPane(
 @Composable
 private fun DesktopImmichCredentialSection(credentialDataMap: Map<String, String>) {
     val scope = rememberCoroutineScope()
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     var isTesting by remember { mutableStateOf(false) }
     var testStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var healthLogs by remember(credentialDataMap) { mutableStateOf<List<String>>(emptyList()) }
 
     val rawUrl = credentialDataMap["serverUrl"].orEmpty().trim()
     val apiKey =
@@ -1031,19 +1209,14 @@ private fun DesktopImmichCredentialSection(credentialDataMap: Map<String, String
                     isTesting = true
                     testStatus = null
                     scope.launch {
-                        val res =
-                            withContext(Dispatchers.IO) {
-                                ImmichClient.verifyConnection(url, apiKey)
-                            }
-                        isTesting = false
-                        testStatus =
-                            res.fold(
-                                onSuccess = { user ->
-                                    val who = user.name.ifBlank { user.email }.ifBlank { "Connected" }
-                                    true to "Connected as $who"
-                                },
-                                onFailure = { err -> false to (err.message ?: "Connection failed") },
+                        val report =
+                            CredentialHealthChecker.checkHealthWithLogs(
+                                CredentialType.IMMICH_AUTH,
+                                credentialDataMap + ("serverUrl" to url),
                             )
+                        isTesting = false
+                        testStatus = report.ok to report.summary
+                        healthLogs = healthLogs + report.logs
                     }
                 },
                 enabled = !isTesting && validUrl != null && apiKey.isNotBlank(),
@@ -1078,6 +1251,13 @@ private fun DesktopImmichCredentialSection(credentialDataMap: Map<String, String
                         color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                     )
                 }
+            }
+            if (healthLogs.isNotEmpty()) {
+                DesktopHealthcheckTerminalLogBox(
+                    logs = healthLogs,
+                    onCopy = { clipboard.setText(AnnotatedString(healthLogs.joinToString("\n"))) },
+                    onClear = { healthLogs = emptyList() },
+                )
             }
         }
     }

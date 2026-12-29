@@ -649,6 +649,14 @@ fun MainAppScreen(
             ) { destination ->
                 when (destination) {
                     is MainScreenDestination.EditWorkflow -> {
+                        val linkedCompanionsState = dev.zophop.ui.p2p.rememberLinkedCompanionsState()
+                        val companionDeviceOptions =
+                            remember(linkedCompanionsState?.devices) {
+                                linkedCompanionsState?.devices
+                                    ?.filter { !it.isRevoked }
+                                    ?.map { it.desktopPeerId to it.deviceName }
+                                    ?: emptyList()
+                            }
                         WorkflowEditorScreen(
                             workflow = destination.workflow,
                             credentials = credentials,
@@ -657,6 +665,7 @@ fun MainAppScreen(
                             hasPostNotificationsPermission = hasNotificationPermission,
                             hasSmsPermission = hasSmsPermission,
                             isLockEnabled = uiState.lockCredentialsWithBiometric,
+                            companionDevices = companionDeviceOptions,
                             onBack = { activeEditingWorkflow = null },
                             onSaveWorkflow = { updated ->
                                 viewModel.saveWorkflow(updated)

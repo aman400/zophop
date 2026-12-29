@@ -57,6 +57,7 @@ object CompanionEventType {
     const val CONFIG_SYNC = "CONFIG_SYNC"
     const val COMPANION_REVOKED = "COMPANION_REVOKED"
     const val FIND_MY_DEVICE_STATE = "FIND_MY_DEVICE_STATE"
+    const val COMPANION_NOTIFICATION = "COMPANION_NOTIFICATION"
 }
 
 object CompanionCommandType {
@@ -382,4 +383,17 @@ data class CompanionPresencePacket(
 data class FindMyDeviceStatePayload(
     val isRinging: Boolean,
     val sourceDeviceName: String = "",
+)
+
+@Serializable
+data class CompanionNotificationPayload(
+    val notificationId: String = p2pRandomUuid(),
+    val title: String,
+    val body: String,
+    val workflowId: String = "",
+    val workflowName: String = "",
+    val sourceDeviceName: String = "",
+    val playSound: Boolean = true,
+    val otpCode: String = "",
+    val timestampMs: Long = p2pCurrentEpochMillis(),
 )

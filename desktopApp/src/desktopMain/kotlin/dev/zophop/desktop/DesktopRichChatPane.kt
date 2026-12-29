@@ -1,10 +1,5 @@
 package dev.zophop.desktop
 
-import dev.zophop.plugin.immich.ImmichClient
-import dev.zophop.plugin.immich.ImmichPushOutcome
-
-import dev.zophop.plugin.immich.DesktopImmichAssetPickerDialog
-
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -58,6 +53,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Forward
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
@@ -77,6 +73,7 @@ import androidx.compose.material.icons.filled.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Schedule
@@ -155,6 +152,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import dev.zophop.core.ui.LocalAppIsDark
+import dev.zophop.core.ui.chat.widgets.ChatBubbleStyle
+import dev.zophop.core.ui.chat.widgets.ChatCallHost
+import dev.zophop.core.ui.chat.widgets.ChatCapabilities
+import dev.zophop.core.ui.chat.widgets.ChatWidgetCapability
+import dev.zophop.core.ui.chat.widgets.LocalChatCallHost
+import dev.zophop.core.ui.chat.widgets.LocalChatCapabilities
 import dev.zophop.core.ui.formatClockTime
 import dev.zophop.core.ui.formatWithCachedPattern
 import dev.zophop.core.ui.rememberUse24HourTime
@@ -170,9 +173,19 @@ import dev.zophop.data.ChatRichLimits
 import dev.zophop.data.ChatRichPayload
 import dev.zophop.data.ChatThreadSummary
 import dev.zophop.data.ChatTransferState
+import dev.zophop.desktop.widgets.DesktopChatLocationHost
+import dev.zophop.desktop.widgets.DesktopChatMediaHost
+import dev.zophop.desktop.widgets.DesktopChatTextHost
+import dev.zophop.desktop.widgets.DesktopWidgetRegistry
+import dev.zophop.desktop.widgets.LocalDesktopChatLocationHost
+import dev.zophop.desktop.widgets.LocalDesktopChatMediaHost
+import dev.zophop.desktop.widgets.LocalDesktopChatTextHost
 import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.CredentialType
 import dev.zophop.feature.calls.domain.P2pCallMediaType
+import dev.zophop.plugin.immich.DesktopImmichAssetPickerDialog
+import dev.zophop.plugin.immich.ImmichClient
+import dev.zophop.plugin.immich.ImmichPushOutcome
 import dev.zophop.plugin.p2p.P2pIdentityStore
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.ui.chats.peerChatId
@@ -3637,14 +3650,33 @@ private fun DesktopPhotoAlbumBubble(
                                 onClick = { onScrollToQuotedMessage(lead.replyToMessageId) },
                             )
                         }
-                        DesktopPhotoAlbumBubbleContent(
-                            container = container,
-                            items = album.items,
-                            textColor = textColor,
-                            metaColor = metaColor,
-                            linkColor = linkColor,
-                            onTileClick = onTileClick,
-                        )
+                        val albumWidget =
+                            remember(album.items, onTileClick) {
+                                dev.zophop.desktop.widgets.DesktopPhotoAlbumBubbleWidget(
+                                    items = album.items,
+                                    onTileClick = onTileClick,
+                                )
+                            }
+                        val albumStyle =
+                            remember(bubbleColor, textColor, metaColor, linkColor, palette.accent, isOut, isDark) {
+                                ChatBubbleStyle(
+                                    bubbleColor = bubbleColor,
+                                    textColor = textColor,
+                                    metaColor = metaColor,
+                                    linkColor = linkColor,
+                                    accentColor = palette.accent,
+                                    isOutgoing = isOut,
+                                    isDark = isDark,
+                                )
+                            }
+                        CompositionLocalProvider(
+                            LocalDesktopChatMediaHost provides
+                                remember(container) {
+                                    DesktopChatMediaHost(container = container)
+                                },
+                        ) {
+                            albumWidget.Content(style = albumStyle, inlineFooter = null)
+                        }
                         Row(
                             modifier =
                                 Modifier
@@ -3844,10 +3876,19 @@ private fun DesktopMessageBubble(
                             ),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        if (msg.isDeleted) {
-                            DesktopDeletedBubbleContent(isOutgoing = isOut, metaColor = metaColor)
-                        } else {
-                            if (msg.replyToPreview.isNotBlank() || msg.replyToMessageId.isNotBlank()) {
+                        val capabilities =
+                            remember(canSyncMedia, canViewLocation) {
+                                ChatCapabilities(
+                                    canSyncMedia = canSyncMedia,
+                                    canViewLocation = canViewLocation,
+                                )
+                            }
+                        val widget =
+                            remember(msg, parsedPayload) {
+                                DesktopWidgetRegistry.default.resolve(msg, parsedPayload)
+                            }
+                        if (!msg.isDeleted && msg.replyToPreview.isNotBlank() || msg.replyToMessageId.isNotBlank()) {
+                            if (!msg.isDeleted) {
                                 val quotedMsg = messagesById[msg.replyToMessageId]
                                 val quotedDeleted = quotedMsg?.isDeleted == true
                                 DesktopBubbleReplyQuote(
@@ -3871,67 +3912,80 @@ private fun DesktopMessageBubble(
                                     },
                                 )
                             }
-                            when {
-                                parsedPayload != null && msg.messageType.uppercase() != ChatMessageType.TEXT ->
-                                    DesktopRichBubbleContent(
-                                        container = container,
-                                        message = msg,
-                                        payload = parsedPayload,
-                                        palette = palette,
-                                        isOutgoing = isOut,
-                                        isDark = isDark,
-                                        onOpenPhotoViewer = onOpenPhotoViewer,
-                                        onOpenVideoPlayer = onOpenVideoPlayer,
-                                        onCallBack = onCallBack,
-                                        onNotice = onNotice,
-                                        liveSession = liveSession,
-                                        markerTitle = markerTitle,
-                                        markerAvatarUri = markerAvatarUri,
-                                        onOpenLocationMap = onOpenLocationMap,
-                                        onStopLiveSharing = onStopLiveSharing,
-                                        canSyncMedia = canSyncMedia,
-                                        canViewLocation = canViewLocation,
-                                    )
-                                isDesktopWorkflowMessage(msg) -> {
-                                    @Suppress("DEPRECATION")
-                                    val bubbleClipboard = LocalClipboardManager.current
-                                    DesktopWorkflowInnerBubble(
-                                        message = msg,
+                        }
+                        if (!capabilities.isAllowed(widget.requiredCapability)) {
+                            val upperType = msg.messageType.uppercase()
+                            DesktopRestrictedBubblePlaceholder(
+                                icon =
+                                    when (upperType) {
+                                        ChatMessageType.LOCATION -> Icons.Default.LocationOn
+                                        ChatMessageType.PHOTO -> Icons.Default.PhotoLibrary
+                                        ChatMessageType.VIDEO -> Icons.Default.Videocam
+                                        else -> Icons.AutoMirrored.Filled.InsertDriveFile
+                                    },
+                                label =
+                                    if (widget.requiredCapability == ChatWidgetCapability.LOCATION_VIEW) {
+                                        "Location viewing disabled on linked phone"
+                                    } else {
+                                        "Media sync disabled on linked phone"
+                                    },
+                                textColor = textColor,
+                                metaColor = metaColor,
+                            )
+                        } else {
+                            val desktopBubbleStyle =
+                                remember(bubbleColor, textColor, metaColor, linkColor, palette.accent, isOut, isDark, highlightQuery) {
+                                    ChatBubbleStyle(
                                         bubbleColor = bubbleColor,
                                         textColor = textColor,
                                         metaColor = metaColor,
-                                        accentColor = palette.accent,
                                         linkColor = linkColor,
+                                        accentColor = palette.accent,
                                         isOutgoing = isOut,
                                         isDark = isDark,
-                                        onCopyText = { text, notice ->
-                                            bubbleClipboard.setText(AnnotatedString(text))
-                                            onNotice(notice)
-                                        },
-                                    )
-                                }
-                                else -> {
-                                    @Suppress("DEPRECATION")
-                                    val bubbleClipboard = LocalClipboardManager.current
-                                    DesktopLinkifiedText(
-                                        text = msg.body,
-                                        textColor = textColor,
-                                        linkColor = linkColor,
                                         highlightQuery = highlightQuery,
-                                        messageKey = msg.id,
-                                        onCopyText = { text, notice ->
-                                            bubbleClipboard.setText(AnnotatedString(text))
-                                            onNotice(notice)
-                                        },
-                                        onChecklistToggle =
-                                            if (onToggleChecklistItem != null) {
-                                                { lineIdx -> onToggleChecklistItem(msg, lineIdx) }
-                                            } else {
-                                                null
-                                            },
                                     )
                                 }
+                            CompositionLocalProvider(
+                                LocalChatCapabilities provides capabilities,
+                                LocalDesktopChatMediaHost provides
+                                    remember(container, onOpenPhotoViewer, onOpenVideoPlayer, onNotice) {
+                                        DesktopChatMediaHost(
+                                            container = container,
+                                            onOpenPhotoViewer = onOpenPhotoViewer,
+                                            onOpenVideoPlayer = onOpenVideoPlayer,
+                                            onNotice = onNotice,
+                                        )
+                                    },
+                                LocalDesktopChatLocationHost provides
+                                    remember(liveSession, markerTitle, markerAvatarUri, onOpenLocationMap, onStopLiveSharing) {
+                                        DesktopChatLocationHost(
+                                            liveSession = liveSession,
+                                            markerTitle = markerTitle,
+                                            markerAvatarUri = markerAvatarUri,
+                                            onOpenLocationMap = onOpenLocationMap,
+                                            onStopLiveSharing = onStopLiveSharing,
+                                        )
+                                    },
+                                LocalDesktopChatTextHost provides
+                                    remember(highlightQuery, onToggleChecklistItem) {
+                                        DesktopChatTextHost(
+                                            highlightQuery = highlightQuery,
+                                            onToggleChecklistItem = onToggleChecklistItem,
+                                        )
+                                    },
+                                LocalChatCallHost provides
+                                    remember(onCallBack) {
+                                        ChatCallHost(onCallBack = onCallBack)
+                                    },
+                            ) {
+                                widget.Content(
+                                    style = desktopBubbleStyle,
+                                    inlineFooter = null,
+                                )
                             }
+                        }
+                        if (!msg.isDeleted) {
                             @Suppress("DEPRECATION")
                             val actionClipboard = LocalClipboardManager.current
                             val contextualActions =

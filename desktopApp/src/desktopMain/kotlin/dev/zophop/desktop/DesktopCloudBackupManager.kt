@@ -103,7 +103,6 @@ import java.awt.Desktop
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.net.InetAddress
 import java.net.URI
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -1244,42 +1243,6 @@ fun DesktopCloudBackupCard(
                 }
 
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        enabled = !isBusy && serverUrl.isNotBlank() && userToken.isNotBlank(),
-                        onClick = {
-                            scope.launch {
-                                isBusy = true
-                                statusMsg = "Testing server connection..."
-                                try {
-                                    val info = withContext(Dispatchers.IO) { client.verifyServerInfo(serverUrl, userToken) }
-                                    serverInfo = info
-                                    if (info.handle.isNotBlank()) handle = info.handle
-                                    prefs.putString(DesktopCloudBackupPrefs.KEY_SERVER_URL, serverUrl.trim().trimEnd('/'))
-                                    DesktopCloudBackupPrefs.putSecret(prefs, DesktopCloudBackupPrefs.KEY_USER_TOKEN, userToken.trim())
-                                    prefs.putString(DesktopCloudBackupPrefs.KEY_HANDLE, handle)
-                                    val devId = prefs.getString(DesktopCloudBackupPrefs.KEY_DEVICE_ID).ifBlank {
-                                        UUID.randomUUID().toString().also { prefs.putString(DesktopCloudBackupPrefs.KEY_DEVICE_ID, it) }
-                                    }
-                                    val hostName = runCatching { InetAddress.getLocalHost().hostName }.getOrDefault("ZopHop Desktop")
-                                    val osName = System.getProperty("os.name").lowercase(Locale.ROOT)
-                                    val platform = when {
-                                        osName.contains("mac") -> "macos"
-                                        osName.contains("win") -> "windows"
-                                        else -> "linux"
-                                    }
-                                    runCatching { withContext(Dispatchers.IO) { client.sendDeviceHeartbeat(serverUrl, userToken, devId, hostName, platform) } }
-                                    statusMsg = "Connected (${info.handle}) • Backend: ${info.storageBackend.uppercase()} • Quota: ${formatBytesDesktop(info.quotaBytes)}"
-                                } catch (e: Exception) {
-                                    statusMsg = "Connection failed: ${e.message}"
-                                } finally {
-                                    isBusy = false
-                                }
-                            }
-                        },
-                    ) {
-                        Text("Test Connection")
-                    }
-
                     OutlinedButton(
                         enabled = serverUrl.isNotBlank(),
                         onClick = {

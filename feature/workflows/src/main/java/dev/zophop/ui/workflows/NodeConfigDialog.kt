@@ -102,6 +102,7 @@ fun NodeConfigBottomSheet(
     hasPostNotificationsPermission: Boolean = true,
     hasSmsPermission: Boolean = true,
     isLockEnabled: Boolean = false,
+    companionDevices: List<Pair<String, String>> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (WorkflowNode) -> Unit,
     onSaveCredential: ((Credential) -> Unit)? = null,
@@ -397,6 +398,7 @@ fun NodeConfigBottomSheet(
                     },
                     selectedCredential = selectedCred,
                     isLockEnabled = isLockEnabled,
+                    companionDevices = companionDevices,
                 )
 
                 if (canShowPreconditionsGuard) {
@@ -526,6 +528,7 @@ private fun RenderDynamicConfigField(
     availableVariables: List<String> = emptyList(),
     selectedCredential: Credential? = null,
     isLockEnabled: Boolean = false,
+    companionDevices: List<Pair<String, String>> = emptyList(),
 ) {
     when (field.key) {
         "packageFilter" -> {
@@ -540,6 +543,14 @@ private fun RenderDynamicConfigField(
                 onPackageSelected = onValueChange,
             )
         }
+        "targetPeerId" -> {
+            CompanionDeviceDropdownSelector(
+                selectedPeerId = currentVal,
+                companionDevices = companionDevices,
+                onPeerSelected = onValueChange,
+                tooltip = field.tooltip ?: field.label,
+            )
+        }
         else -> {
             RenderGenericField(
                 field = field,
@@ -551,6 +562,58 @@ private fun RenderDynamicConfigField(
             )
         }
     }
+}
+
+@Composable
+private fun CompanionDeviceDropdownSelector(
+    selectedPeerId: String,
+    companionDevices: List<Pair<String, String>>,
+    onPeerSelected: (String) -> Unit,
+    tooltip: String,
+) {
+    val effectiveVal = selectedPeerId.ifBlank { "ALL" }
+    androidx.compose.runtime.LaunchedEffect(selectedPeerId) {
+        if (selectedPeerId.isBlank()) {
+            onPeerSelected("ALL")
+        }
+    }
+    val options =
+        remember(companionDevices, effectiveVal) {
+            buildList {
+                add("ALL" to "All Linked Companions")
+                companionDevices.forEach { (peerId, deviceName) ->
+                    val label =
+                        if (deviceName.isNotBlank()) {
+                            "$deviceName (${peerId.take(8)}…)"
+                        } else {
+                            peerId
+                        }
+                    add(peerId to label)
+                }
+                if (!effectiveVal.equals("ALL", ignoreCase = true) &&
+                    companionDevices.none { it.first.equals(effectiveVal, ignoreCase = true) }
+                ) {
+                    add(effectiveVal to "Saved Companion (${effectiveVal.take(12)}…)")
+                }
+            }
+        }
+    val selectedLabel = options.find { it.first.equals(effectiveVal, ignoreCase = true) }?.second ?: effectiveVal
+    SearchableDropdownSelector(
+        selectedItemText = selectedLabel,
+        label = "Target Companion Device",
+        searchPlaceholder = "Filter companion devices...",
+        items = options,
+        itemText = { it.second },
+        onItemSelected = { option ->
+            if (option != null) {
+                onPeerSelected(option.first)
+            }
+        },
+        isItemSelected = { option -> option.first.equals(effectiveVal, ignoreCase = true) },
+        showNoneOption = false,
+        tooltipText = tooltip,
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @Composable
@@ -884,6 +947,7 @@ private fun NodeConfigDynamicSchemaSections(
     onFieldChange: (String, String) -> Unit,
     selectedCredential: Credential? = null,
     isLockEnabled: Boolean = false,
+    companionDevices: List<Pair<String, String>> = emptyList(),
 ) {
     if (pluginManifest == null || pluginManifest.configSchema.isEmpty()) return
 
@@ -900,6 +964,7 @@ private fun NodeConfigDynamicSchemaSections(
             onFieldChange = onFieldChange,
             selectedCredential = selectedCredential,
             isLockEnabled = isLockEnabled,
+            companionDevices = companionDevices,
         )
     }
 
@@ -922,6 +987,7 @@ private fun NodeConfigMainFieldsSection(
     onFieldChange: (String, String) -> Unit,
     selectedCredential: Credential? = null,
     isLockEnabled: Boolean = false,
+    companionDevices: List<Pair<String, String>> = emptyList(),
 ) {
     if (mainFields.isEmpty()) return
     Column(
@@ -941,6 +1007,7 @@ private fun NodeConfigMainFieldsSection(
                 availableVariables = availableVariables,
                 selectedCredential = selectedCredential,
                 isLockEnabled = isLockEnabled,
+                companionDevices = companionDevices,
             )
         }
     }

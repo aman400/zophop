@@ -45,6 +45,9 @@ object NodeType {
     const val ANSWER_CALL_ACTION = "ANSWER_CALL_ACTION"
     const val P2P_MESSAGE_ACTION = "P2P_MESSAGE_ACTION"
     const val MESSAGE_SINK_ACTION = "MESSAGE_SINK_ACTION"
+    const val COMPANION_NOTIFICATION_ACTION = "COMPANION_NOTIFICATION_ACTION"
+    const val TELEGRAM_ACTION = "dev.zophop.plugin.telegram.TELEGRAM_ACTION"
+    const val SMTP_ACTION = "dev.zophop.plugin.smtp.SMTP_ACTION"
 }
 
 @Serializable

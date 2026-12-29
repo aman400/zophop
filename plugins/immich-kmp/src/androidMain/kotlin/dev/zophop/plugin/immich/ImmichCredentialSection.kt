@@ -35,10 +35,12 @@ import kotlinx.coroutines.withContext
 fun ImmichCredentialSection(
     credentialDataMap: Map<String, String>,
     allowDebugHttp: Boolean = false,
+    onTestWithTerminal: ((serverUrl: String, apiKey: String) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     var isTesting by remember { mutableStateOf(false) }
     var testStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var healthLogs by remember(credentialDataMap) { mutableStateOf<List<String>>(emptyList()) }
 
     val rawUrl = credentialDataMap["serverUrl"].orEmpty().trim()
     val apiKey =
@@ -108,24 +110,35 @@ fun ImmichCredentialSection(
             Button(
                 onClick = {
                     val url = validUrl ?: return@Button
+                    if (onTestWithTerminal != null) {
+                        onTestWithTerminal(url, apiKey)
+                        return@Button
+                    }
                     isTesting = true
                     testStatus = null
                     scope.launch {
+                        val startMs = System.currentTimeMillis()
+                        val runLogs = mutableListOf("[+0ms] Starting healthcheck for IMMICH_AUTH", "[+1ms] GET $url/api/users/me (x-api-key: ***)")
                         val res =
                             withContext(Dispatchers.IO) {
                                 ImmichClient.verifyConnection(url, apiKey)
                             }
+                        val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
                         isTesting = false
                         testStatus =
                             res.fold(
                                 onSuccess = { user ->
                                     val who = user.name.ifBlank { user.email }.ifBlank { "Connected" }
+                                    runLogs += "[+${elapsed}ms] PASS: Connected as $who (${elapsed}ms)"
                                     true to "Connected as $who"
                                 },
                                 onFailure = { err ->
-                                    false to (err.message ?: "Connection failed")
+                                    val msg = err.message ?: "Connection failed"
+                                    runLogs += "[+${elapsed}ms] FAIL: $msg (${elapsed}ms)"
+                                    false to msg
                                 },
                             )
+                        healthLogs = healthLogs + runLogs
                     }
                 },
                 enabled = !isTesting && validUrl != null && apiKey.isNotBlank(),
@@ -156,6 +169,23 @@ fun ImmichCredentialSection(
                         text = msg,
                         style = MaterialTheme.typography.bodySmall,
                         color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+            if (healthLogs.isNotEmpty()) {
+                androidx.compose.material3.Surface(
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+                    color = androidx.compose.ui.graphics.Color(0xFF0E141B),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = healthLogs.joinToString("\n"),
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            fontSize = androidx.compose.ui.unit.TextUnit(11f, androidx.compose.ui.unit.TextUnitType.Sp),
+                        ),
+                        color = androidx.compose.ui.graphics.Color(0xFFD5E1EC),
+                        modifier = Modifier.fillMaxWidth().padding(10.dp),
                     )
                 }
             }

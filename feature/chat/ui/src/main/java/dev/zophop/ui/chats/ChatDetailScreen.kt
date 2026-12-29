@@ -1,13 +1,5 @@
 package dev.zophop.ui.chats
 
-import dev.zophop.plugin.immich.ImmichAssetItem
-import dev.zophop.plugin.immich.ImmichClient
-import dev.zophop.plugin.immich.ImmichConnectionConfig
-import dev.zophop.plugin.immich.ImmichPushOutcome
-import dev.zophop.plugin.immich.pushChatMediaToImmich
-
-import dev.zophop.plugin.immich.ImmichAssetPickerSheet
-
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
@@ -109,6 +101,12 @@ import dev.zophop.feature.location.map.MapLibreStyleConfig
 import dev.zophop.feature.location.map.MapLibreStyleResolver
 import dev.zophop.feature.location.permission.rememberLiveLocationPermissionController
 import dev.zophop.feature.location.ui.FullScreenLiveMapViewer
+import dev.zophop.plugin.immich.ImmichAssetItem
+import dev.zophop.plugin.immich.ImmichAssetPickerSheet
+import dev.zophop.plugin.immich.ImmichClient
+import dev.zophop.plugin.immich.ImmichConnectionConfig
+import dev.zophop.plugin.immich.ImmichPushOutcome
+import dev.zophop.plugin.immich.pushChatMediaToImmich
 import dev.zophop.ui.chats.detail.ChatDetailBackHandler
 import dev.zophop.ui.chats.detail.ChatDetailBody
 import dev.zophop.ui.chats.detail.ChatDetailComposerHost
@@ -1358,8 +1356,11 @@ fun ChatDetailScreen(
                                 } else {
                                     ""
                                 }
+                            val isSvg =
+                                ChatAttachmentHelper.isSvgAttachment(mime) ||
+                                    ChatAttachmentHelper.isSvgAttachment(descMime)
                             when {
-                                mime.startsWith("image/") || descMime.startsWith("image/") -> imageUris += uri
+                                !isSvg && (mime.startsWith("image/") || descMime.startsWith("image/")) -> imageUris += uri
                                 mime.startsWith("video/") || descMime.startsWith("video/") -> videoUris += uri
                                 else -> otherUris += uri
                             }
@@ -1775,8 +1776,9 @@ fun ChatDetailScreen(
                                                         runCatching { context.contentResolver.getType(uri).orEmpty() }
                                                             .getOrDefault("")
                                                     val isVideo = mime.startsWith("video/", ignoreCase = true)
+                                                    val isSvg = ChatAttachmentHelper.isSvgAttachment(mime)
                                                     val isImage =
-                                                        mime.startsWith("image/", ignoreCase = true) || mime.isBlank()
+                                                        !isSvg && (mime.startsWith("image/", ignoreCase = true) || mime.isBlank())
                                                     when {
                                                         isVideo -> {
                                                             when (

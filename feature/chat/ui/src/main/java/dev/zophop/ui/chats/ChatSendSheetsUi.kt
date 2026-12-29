@@ -1,7 +1,5 @@
 package dev.zophop.ui.chats
 
-import dev.zophop.plugin.immich.ImmichBrandIcon
-
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -86,6 +84,7 @@ import dev.zophop.data.ChatRichPayload
 import dev.zophop.feature.location.map.MapLibreStyleConfig
 import dev.zophop.feature.location.map.MapLibreStyleResolver
 import dev.zophop.feature.location.ui.MapLibreLocationView
+import dev.zophop.plugin.immich.ImmichBrandIcon
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Base64

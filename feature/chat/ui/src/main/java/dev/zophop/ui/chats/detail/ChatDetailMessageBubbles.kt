@@ -50,6 +50,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -67,13 +68,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.RoundRect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Outline
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -95,9 +90,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.zophop.core.ui.chat.widgets.BUBBLE_TAIL_WIDTH
+import dev.zophop.core.ui.chat.widgets.ChatBubbleInteractions
+import dev.zophop.core.ui.chat.widgets.ChatBubbleStyle
+import dev.zophop.core.ui.chat.widgets.ChatCallHost
+import dev.zophop.core.ui.chat.widgets.ChatTransferHost
+import dev.zophop.core.ui.chat.widgets.LocalChatBubbleInteractions
+import dev.zophop.core.ui.chat.widgets.LocalChatCallHost
+import dev.zophop.core.ui.chat.widgets.LocalChatTransferHost
+import dev.zophop.core.ui.chat.widgets.PrewarmableWidget
+import dev.zophop.core.ui.chat.widgets.TransferableWidget
+import dev.zophop.core.ui.chat.widgets.resolveBubbleShape
 import dev.zophop.data.ChatChecklistBlock
 import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatDirection
@@ -119,17 +124,13 @@ import dev.zophop.ui.chats.ChatDeliveryStatusIcon
 import dev.zophop.ui.chats.ChatDetectedEntity
 import dev.zophop.ui.chats.ChatEntityType
 import dev.zophop.ui.chats.ChatLinkPreview
-import dev.zophop.ui.chats.ChatLinkPreviewCard
 import dev.zophop.ui.chats.ChatLinkPreviewRepository
-import dev.zophop.ui.chats.ChatPhotoAlbumBubbleContent
 import dev.zophop.ui.chats.ChatReactionChipsRow
-import dev.zophop.ui.chats.ChatRichBubbleContent
 import dev.zophop.ui.chats.ChatWindowPalette
 import dev.zophop.ui.chats.EmojiOnlyStyle
 import dev.zophop.ui.chats.LocalChatChecklistToggleHandler
 import dev.zophop.ui.chats.LocalChatMentionConfig
 import dev.zophop.ui.chats.WorkflowSourceVisual
-import dev.zophop.ui.chats.analyzeEmojiOnlyMessage
 import dev.zophop.ui.chats.buildChatMessageAnnotatedText
 import dev.zophop.ui.chats.detectChatEntities
 import dev.zophop.ui.chats.executeChatContextualAction
@@ -137,7 +138,13 @@ import dev.zophop.ui.chats.getCachedChatEntities
 import dev.zophop.ui.chats.isPublicPreviewableUrl
 import dev.zophop.ui.chats.isSingleHeartEmoji
 import dev.zophop.ui.chats.isWorkflowMessage
-import dev.zophop.ui.chats.resolveWorkflowSourceVisual
+import dev.zophop.ui.chats.widgets.ChatAndroidWidgetRegistry
+import dev.zophop.ui.chats.widgets.ChatEntityHost
+import dev.zophop.ui.chats.widgets.ChatLocationHost
+import dev.zophop.ui.chats.widgets.ChatMediaHost
+import dev.zophop.ui.chats.widgets.LocalChatEntityHost
+import dev.zophop.ui.chats.widgets.LocalChatLocationHost
+import dev.zophop.ui.chats.widgets.LocalChatMediaHost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -147,7 +154,7 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 @Composable
-private fun WorkflowInnerMessageBubble(
+internal fun WorkflowInnerMessageBubble(
     message: ChatMessageEntity,
     sourceVisual: WorkflowSourceVisual,
     detectedEntities: List<ChatDetectedEntity>,
@@ -486,13 +493,28 @@ internal fun WhatsAppPhotoAlbumBubble(
                                 },
                             )
                         }
-                        ChatPhotoAlbumBubbleContent(
-                            items = album.items,
-                            textColor = textColor,
-                            metaColor = metaColor,
-                            onTileClick = onTileClick,
-                            onTileLongClick = onTileLongClick,
-                        )
+                        val albumWidget =
+                            remember(album.items, onTileClick, onTileLongClick) {
+                                dev.zophop.ui.chats.widgets.PhotoAlbumBubbleWidget(
+                                    items = album.items,
+                                    onTileClick = onTileClick,
+                                    onTileLongClick = onTileLongClick,
+                                )
+                            }
+                        val albumStyle =
+                            remember(bubbleColor, textColor, metaColor, palette.accent, isOutgoing, isDark, hasActiveSelection) {
+                                ChatBubbleStyle(
+                                    bubbleColor = bubbleColor,
+                                    textColor = textColor,
+                                    metaColor = metaColor,
+                                    linkColor = if (isOutgoing) palette.outgoingLink else palette.incomingLink,
+                                    accentColor = palette.accent,
+                                    isOutgoing = isOutgoing,
+                                    isDark = isDark,
+                                    hasActiveSelection = hasActiveSelection,
+                                )
+                            }
+                        albumWidget.Content(style = albumStyle, inlineFooter = null)
                         MessageBubbleFooter(
                             message = anchor,
                             isWorkflow = false,
@@ -630,66 +652,19 @@ internal fun WhatsAppMessageBubble(
         } else {
             null
         }
-    val isAudioMessage =
-        remember(message.messageType, richPayload) {
-            !isDeleted &&
-                message.messageType.equals(ChatMessageType.AUDIO, ignoreCase = true) &&
-                richPayload != null
-        }
-    val isActiveAudioBubble =
-        if (isAudioMessage) {
-            activeAudioMediaId != null && richPayload?.mediaId == activeAudioMediaId
-        } else {
-            false
-        }
-    val sourceVisual =
-        remember(message.sourceType, isWorkflow) {
-            if (isWorkflow) resolveWorkflowSourceVisual(message.sourceType) else null
-        }
-    val cachedEntities =
-        remember(message.id, isDeleted, message.body) {
-            if (isDeleted || message.body.isBlank()) {
-                emptyList()
-            } else {
-                getCachedChatEntities(message.body)
-                    ?: if (message.body.length <= 2_000) detectChatEntities(message.body) else null
-            }
-        }
-    val detectedEntities by
-        produceState(
-            initialValue = cachedEntities ?: emptyList(),
-            key1 = message.id,
-            key2 = isDeleted,
-            key3 = message.body,
-        ) {
-            if (isDeleted || message.body.isBlank()) {
-                value = emptyList()
-            } else if (cachedEntities != null) {
-                value = cachedEntities
-            } else {
-                value =
-                    withContext(Dispatchers.Default) {
-                        detectChatEntities(message.body)
-                    }
-            }
+    val widget =
+        remember(message, richPayload) {
+            ChatAndroidWidgetRegistry.default.resolve(message, richPayload)
         }
     val shouldRunContextualActions =
         !isDeleted &&
             enableContextualActions &&
-            message.body.isNotBlank() &&
-            !message.messageType.equals(ChatMessageType.CONTACT, ignoreCase = true) &&
-            !message.messageType.equals(ChatMessageType.LOCATION, ignoreCase = true) &&
-            !message.messageType.equals(ChatMessageType.AUDIO, ignoreCase = true)
+            widget.supportsContextualActions &&
+            message.body.isNotBlank()
     val contextualActions =
         rememberChatContextualActions(
             message = message,
             enabled = shouldRunContextualActions,
-            context = context,
-        )
-    val linkPreview =
-        rememberChatLinkPreview(
-            detectedEntities = detectedEntities,
-            linkPreviewFetcher = if (isDeleted) null else linkPreviewFetcher,
             context = context,
         )
     val timeLabel = remember(message.timestamp, use24Hour) { formatMessageTime(message.timestamp, use24Hour) }
@@ -817,7 +792,7 @@ internal fun WhatsAppMessageBubble(
             }
 
             val hasStructuredContent = isWorkflow || richPayload != null || message.replyToMessageId.isNotBlank()
-            val hasRichExtras = linkPreview != null || contextualActions.isNotEmpty()
+            val hasRichExtras = contextualActions.isNotEmpty()
             val minBubbleWidth =
                 if (hasStructuredContent || hasRichExtras) {
                     210.dp.coerceAtMost(maxBubbleWidth)
@@ -853,8 +828,7 @@ internal fun WhatsAppMessageBubble(
             val isPlainTextMessage =
                 !isDeleted &&
                     !hasReplyQuote &&
-                    !(isWorkflow && sourceVisual != null) &&
-                    (richPayload == null || message.messageType.equals(ChatMessageType.TEXT, ignoreCase = true)) &&
+                    widget.supportsInlineFooter &&
                     contextualActions.isEmpty()
 
             Box {
@@ -928,54 +902,118 @@ internal fun WhatsAppMessageBubble(
                             )
                         }
 
-                        if (isDeleted) {
-                            DeletedMessageBubbleContent(
-                                isOutgoing = isOutgoing,
-                                metaColor = metaColor,
-                                inlineFooter = footerContent,
+                        val bubbleStyle =
+                            remember(
+                                bubbleColor,
+                                textColor,
+                                metaColor,
+                                linkColor,
+                                palette.accent,
+                                isOutgoing,
+                                isDark,
+                                highlightQuery,
+                                hasActiveSelection,
+                                isTextSelectionActive,
+                            ) {
+                                ChatBubbleStyle(
+                                    bubbleColor = bubbleColor,
+                                    textColor = textColor,
+                                    metaColor = metaColor,
+                                    linkColor = linkColor,
+                                    accentColor = palette.accent,
+                                    isOutgoing = isOutgoing,
+                                    isDark = isDark,
+                                    highlightQuery = highlightQuery,
+                                    hasActiveSelection = hasActiveSelection,
+                                    isTextSelectionActive = isTextSelectionActive,
+                                )
+                            }
+
+                        CompositionLocalProvider(
+                            LocalChatBubbleInteractions provides
+                                remember(onClick, onLongClick, onOpenPreviewUrl) {
+                                    ChatBubbleInteractions(
+                                        onBubbleClick = onClick,
+                                        onBubbleLongClick = onLongClick,
+                                        onOpenPreviewUrl = onOpenPreviewUrl,
+                                    )
+                                },
+                            LocalChatTransferHost provides
+                                remember(effectivePauseTransfer, effectiveCancelTransfer, canRetryOrResume, onRetry) {
+                                    ChatTransferHost(
+                                        onPauseTransfer = effectivePauseTransfer,
+                                        onCancelTransfer = effectiveCancelTransfer,
+                                        onRetryTransfer = if (canRetryOrResume) onRetry else null,
+                                    )
+                                },
+                            LocalChatEntityHost provides
+                                remember(enableContextualActions, isDeleted, linkPreviewFetcher, onEntityClick, context) {
+                                    ChatEntityHost(
+                                        enableContextualActions = enableContextualActions,
+                                        linkPreviewFetcher = if (isDeleted) null else linkPreviewFetcher,
+                                        onEntityClick = onEntityClick,
+                                        onContextualActionClick = { action -> executeChatContextualAction(context, action) },
+                                    )
+                                },
+                            LocalChatMediaHost provides
+                                remember(
+                                    activeAudioMediaId,
+                                    onOpenPhotoViewer,
+                                    onOpenPdfViewer,
+                                    onToggleAudioPlay,
+                                    onSeekAudio,
+                                    onCycleAudioSpeed,
+                                ) {
+                                    ChatMediaHost(
+                                        activeAudioMediaId = activeAudioMediaId,
+                                        onOpenPhotoViewer = onOpenPhotoViewer,
+                                        onOpenPdfViewer = onOpenPdfViewer,
+                                        onToggleAudioPlay = onToggleAudioPlay,
+                                        onSeekAudio = onSeekAudio,
+                                        onCycleAudioSpeed = onCycleAudioSpeed,
+                                    )
+                                },
+                            LocalChatLocationHost provides
+                                remember(
+                                    liveLocationSessions,
+                                    mapLibreStyleConfig,
+                                    chatTitle,
+                                    peerAvatarUri,
+                                    peerId,
+                                    onOpenLiveMap,
+                                    onStopLiveSharing,
+                                ) {
+                                    ChatLocationHost(
+                                        liveLocationSessions = liveLocationSessions,
+                                        mapLibreStyleConfig = mapLibreStyleConfig,
+                                        chatTitle = chatTitle,
+                                        peerAvatarUri = peerAvatarUri,
+                                        peerId = peerId,
+                                        onOpenLiveMap = onOpenLiveMap,
+                                        onStopLiveSharing = onStopLiveSharing,
+                                    )
+                                },
+                            LocalChatCallHost provides
+                                remember(onCallBack) {
+                                    ChatCallHost(onCallBack = onCallBack)
+                                },
+                        ) {
+                            widget.Content(
+                                style = bubbleStyle,
+                                inlineFooter = if (isPlainTextMessage) footerContent else null,
                             )
-                        } else {
-                            WhatsAppBubbleContent(
-                                message = message,
-                                richPayload = richPayload,
-                                isActiveAudio = isActiveAudioBubble,
-                                isWorkflow = isWorkflow,
-                                sourceVisual = sourceVisual,
-                                detectedEntities = detectedEntities,
-                                contextualActions = contextualActions,
-                                linkPreview = linkPreview,
-                                highlightQuery = highlightQuery,
-                                highlightColor = palette.accent,
-                                bubbleColor = bubbleColor,
-                                textColor = textColor,
-                                metaColor = metaColor,
-                                linkColor = linkColor,
+                        }
+
+                        if (!isDeleted && widget.supportsContextualActions) {
+                            ChatContextualActionsRow(
+                                actions = contextualActions,
                                 isOutgoing = isOutgoing,
                                 isDark = isDark,
                                 hasActiveSelection = hasActiveSelection,
                                 isTextSelectionActive = isTextSelectionActive,
-                                inlineFooter = if (isPlainTextMessage) footerContent else null,
+                                onActionClick = { action -> executeChatContextualAction(context, action) },
                                 onBubbleClick = onClick,
                                 onBubbleLongClick = onLongClick,
-                                onEntityClick = onEntityClick,
-                                onContextualActionClick = { action -> executeChatContextualAction(context, action) },
-                                onOpenPreviewUrl = onOpenPreviewUrl,
-                                onOpenPhotoViewer = { richPayload?.let(onOpenPhotoViewer) },
-                                onOpenPdfViewer = { richPayload?.let(onOpenPdfViewer) },
-                                onToggleAudioPlay = onToggleAudioPlay,
-                                onSeekAudio = onSeekAudio,
-                                onCycleAudioSpeed = onCycleAudioSpeed,
-                                onPauseTransfer = effectivePauseTransfer,
-                                onCancelTransfer = effectiveCancelTransfer,
-                                onCallBack = onCallBack,
-                                onRetryTransfer = if (canRetryOrResume) onRetry else null,
-                                liveSession = richPayload?.liveSessionId?.takeIf { it.isNotBlank() }?.let { liveLocationSessions[it] },
-                                mapLibreStyleConfig = mapLibreStyleConfig,
-                                markerTitle = if (isOutgoing) "You" else chatTitle,
-                                markerAvatarUri = if (isOutgoing) "" else peerAvatarUri,
-                                markerPeerId = if (isOutgoing) "" else peerId,
-                                onOpenLiveMap = onOpenLiveMap,
-                                onStopLiveSharing = onStopLiveSharing,
                             )
                         }
 
@@ -1018,11 +1056,7 @@ internal fun WhatsAppMessageBubble(
 
         val isTransferActive = richPayload != null && ChatTransferState.isActiveTransfer(richPayload)
         val hasInBubbleTransferOverlay =
-            richPayload != null &&
-                (message.messageType.equals(ChatMessageType.PHOTO, ignoreCase = true) ||
-                    message.messageType.equals(ChatMessageType.VIDEO, ignoreCase = true) ||
-                    message.messageType.equals(ChatMessageType.FILE, ignoreCase = true) ||
-                    message.messageType.equals(ChatMessageType.AUDIO, ignoreCase = true)) &&
+            widget is TransferableWidget &&
                 (isTransferActive || isTransferPaused || isTransferCancelled || isTransferFailed)
 
         if (!hasInBubbleTransferOverlay) {
@@ -1050,7 +1084,7 @@ internal fun WhatsAppMessageBubble(
 }
 
 @Composable
-private fun DeletedMessageBubbleContent(
+internal fun DeletedMessageBubbleContent(
     isOutgoing: Boolean,
     metaColor: Color,
     inlineFooter: (@Composable () -> Unit)? = null,
@@ -1082,9 +1116,9 @@ private fun DeletedMessageBubbleContent(
 
 private const val MAX_PREWARM_MESSAGES = 60
 
-private val contextualActionsCache = object : LruCache<String, List<ChatContextualAction>>(256) {}
+internal val contextualActionsCache = object : LruCache<String, List<ChatContextualAction>>(256) {}
 
-private fun buildContextualActionCacheKey(message: ChatMessageEntity): String =
+internal fun buildContextualActionCacheKey(message: ChatMessageEntity): String =
     "${message.direction}|${message.topic}|${message.workflowName}|${message.sender}|${message.body}"
 
 @Suppress("NestedBlockDepth")
@@ -1093,39 +1127,19 @@ internal fun prewarmChatBubbleCaches(
     enableContextualActions: Boolean,
 ) {
     messages.takeLast(MAX_PREWARM_MESSAGES).forEach { msg ->
-        if (msg.isDeleted || msg.body.isBlank()) return@forEach
-        if (getCachedChatEntities(msg.body) == null) {
-            detectChatEntities(msg.body)
-        }
-        val allowActions =
-            enableContextualActions &&
-                !msg.messageType.equals(ChatMessageType.CONTACT, ignoreCase = true) &&
-                !msg.messageType.equals(ChatMessageType.LOCATION, ignoreCase = true) &&
-                !msg.messageType.equals(ChatMessageType.AUDIO, ignoreCase = true)
-        if (allowActions) {
-            val cacheKey = buildContextualActionCacheKey(msg)
-            val alreadyCached = synchronized(contextualActionsCache) { contextualActionsCache.get(cacheKey) != null }
-            if (!alreadyCached) {
-                val fast =
-                    ChatContextualActionEngine.extractFastActions(
-                        body = msg.body,
-                        sender = msg.sender,
-                        topic = msg.topic,
-                        workflowName = msg.workflowName,
-                        direction = msg.direction,
-                    )
-                if (!ChatContextualActionEngine.mayNeedOsClassifier(msg.body, fast)) {
-                    synchronized(contextualActionsCache) {
-                        contextualActionsCache.put(cacheKey, fast)
-                    }
-                }
+        val widget = ChatAndroidWidgetRegistry.default.resolve(msg)
+        if (widget is PrewarmableWidget) {
+            if (enableContextualActions) {
+                widget.prewarm()
+            } else if (!msg.isDeleted && msg.body.isNotBlank() && getCachedChatEntities(msg.body) == null) {
+                detectChatEntities(msg.body)
             }
         }
     }
 }
 
 @Composable
-private fun rememberChatContextualActions(
+internal fun rememberChatContextualActions(
     message: ChatMessageEntity,
     enabled: Boolean,
     context: Context = LocalContext.current,
@@ -1190,7 +1204,7 @@ private fun rememberChatContextualActions(
 }
 
 @Composable
-private fun rememberChatLinkPreview(
+internal fun rememberChatLinkPreview(
     detectedEntities: List<ChatDetectedEntity>,
     linkPreviewFetcher: (suspend (String) -> ChatLinkPreview?)?,
     context: Context = LocalContext.current,
@@ -1223,150 +1237,6 @@ private fun rememberChatLinkPreview(
             }
         }
     return previewState.value
-}
-
-@Suppress("LongParameterList")
-@Composable
-private fun WhatsAppBubbleContent(
-    message: ChatMessageEntity,
-    richPayload: ChatRichPayload?,
-    isActiveAudio: Boolean,
-    isWorkflow: Boolean,
-    sourceVisual: WorkflowSourceVisual?,
-    detectedEntities: List<ChatDetectedEntity>,
-    contextualActions: List<ChatContextualAction>,
-    linkPreview: ChatLinkPreview?,
-    highlightQuery: String,
-    highlightColor: Color,
-    bubbleColor: Color,
-    textColor: Color,
-    metaColor: Color,
-    linkColor: Color,
-    isOutgoing: Boolean,
-    isDark: Boolean,
-    hasActiveSelection: Boolean,
-    isTextSelectionActive: Boolean,
-    inlineFooter: (@Composable () -> Unit)? = null,
-    onBubbleClick: () -> Unit,
-    onBubbleLongClick: () -> Unit,
-    onEntityClick: (ChatDetectedEntity) -> Unit,
-    onContextualActionClick: (ChatContextualAction) -> Unit,
-    onOpenPreviewUrl: (String) -> Unit,
-    onOpenPhotoViewer: () -> Unit,
-    onOpenPdfViewer: () -> Unit = {},
-    onToggleAudioPlay: (ChatRichPayload) -> Unit = {},
-    onSeekAudio: (Float) -> Unit = {},
-    onCycleAudioSpeed: () -> Unit = {},
-    onPauseTransfer: (() -> Unit)? = null,
-    onCancelTransfer: (() -> Unit)? = null,
-    onCallBack: ((isVideo: Boolean) -> Unit)? = null,
-    onRetryTransfer: (() -> Unit)? = null,
-    liveSession: ChatLiveLocationSession? = null,
-    mapLibreStyleConfig: MapLibreStyleConfig = MapLibreStyleConfig(MapLibreStyleResolver.DEFAULT_STYLE_URL),
-    markerTitle: String = if (isOutgoing) "You" else "",
-    markerAvatarUri: String = "",
-    markerPeerId: String = "",
-    onOpenLiveMap: ((ChatRichPayload, ChatLiveLocationSession?) -> Unit)? = null,
-    onStopLiveSharing: (() -> Unit)? = null,
-) {
-    val renderPreviewCard: @Composable () -> Unit = {
-        linkPreview?.let { preview ->
-            ChatLinkPreviewCard(
-                preview = preview,
-                isOutgoing = isOutgoing,
-                isDark = isDark,
-                textColor = textColor,
-                metaColor = metaColor,
-                isInteractionEnabled = !isTextSelectionActive,
-                onClick = {
-                    if (hasActiveSelection) {
-                        onBubbleClick()
-                    } else {
-                        onOpenPreviewUrl(preview.url)
-                    }
-                },
-                onLongClick = onBubbleLongClick,
-            )
-        }
-    }
-
-    if (isWorkflow && sourceVisual != null) {
-        WorkflowInnerMessageBubble(
-            message = message,
-            sourceVisual = sourceVisual,
-            detectedEntities = detectedEntities,
-            highlightQuery = highlightQuery,
-            highlightColor = highlightColor,
-            bubbleColor = bubbleColor,
-            linkColor = linkColor,
-            isOutgoing = isOutgoing,
-            isDark = isDark,
-            isTextSelectionActive = isTextSelectionActive,
-            onEntityClick = onEntityClick,
-        )
-        renderPreviewCard()
-    } else if (richPayload != null && !message.messageType.equals(ChatMessageType.TEXT, ignoreCase = true)) {
-        ChatRichBubbleContent(
-            message = message,
-            payload = richPayload,
-            textColor = textColor,
-            metaColor = metaColor,
-            accentColor = highlightColor,
-            isOutgoing = isOutgoing,
-            isDark = isDark,
-            onOpenPhotoViewer = onOpenPhotoViewer,
-            onOpenPdfViewer = onOpenPdfViewer,
-            onToggleAudioPlay = onToggleAudioPlay,
-            onSeekAudio = onSeekAudio,
-            onCycleAudioSpeed = onCycleAudioSpeed,
-            onPauseTransfer = onPauseTransfer,
-            onCancelTransfer = onCancelTransfer,
-            onResumeTransfer = onRetryTransfer,
-            isActiveAudio = isActiveAudio,
-            isSelectionInterceptActive = hasActiveSelection || isTextSelectionActive,
-            onSelectionInterceptClick = onBubbleClick,
-            onBubbleLongClick = if (isTextSelectionActive) null else onBubbleLongClick,
-            onCallBack = onCallBack,
-            liveSession = liveSession,
-            mapLibreStyleConfig = mapLibreStyleConfig,
-            markerTitle = markerTitle,
-            markerAvatarUri = markerAvatarUri,
-            markerPeerId = markerPeerId,
-            onOpenLiveMap = onOpenLiveMap,
-            onStopLiveSharing = onStopLiveSharing,
-        )
-        renderPreviewCard()
-    } else {
-        val emojiOnlyStyle =
-            remember(message.body, linkPreview) {
-                if (linkPreview == null) analyzeEmojiOnlyMessage(message.body) else null
-            }
-        renderPreviewCard()
-        MessageBubbleBodyText(
-            messageId = message.id,
-            body = message.body,
-            detectedEntities = detectedEntities,
-            highlightQuery = highlightQuery,
-            highlightColor = highlightColor,
-            textColor = textColor,
-            linkColor = linkColor,
-            isTextSelectionActive = isTextSelectionActive,
-            emojiOnlyStyle = emojiOnlyStyle,
-            inlineFooter = inlineFooter,
-            onEntityClick = onEntityClick,
-        )
-    }
-
-    ChatContextualActionsRow(
-        actions = contextualActions,
-        isOutgoing = isOutgoing,
-        isDark = isDark,
-        hasActiveSelection = hasActiveSelection,
-        isTextSelectionActive = isTextSelectionActive,
-        onActionClick = onContextualActionClick,
-        onBubbleClick = onBubbleClick,
-        onBubbleLongClick = onBubbleLongClick,
-    )
 }
 
 @Composable
@@ -1409,100 +1279,6 @@ private fun SwipeReplyBubbleIndicator(
         }
     }
 }
-
-internal val BUBBLE_TAIL_WIDTH = 7.dp
-private val BUBBLE_TAIL_HEIGHT = 11.dp
-private val BUBBLE_CORNER_RADIUS = 11.dp
-
-private class WhatsAppBubbleShape(
-    private val isOutgoing: Boolean,
-    private val hasTail: Boolean,
-    private val cornerRadius: Dp = BUBBLE_CORNER_RADIUS,
-    private val tailWidth: Dp = BUBBLE_TAIL_WIDTH,
-    private val tailHeight: Dp = BUBBLE_TAIL_HEIGHT,
-) : Shape {
-    override fun createOutline(
-        size: Size,
-        layoutDirection: LayoutDirection,
-        density: Density,
-    ): Outline {
-        if (!hasTail) {
-            val r = with(density) { cornerRadius.toPx() }
-            val path =
-                Path().apply {
-                    addRoundRect(
-                        RoundRect(
-                            left = 0f,
-                            top = 0f,
-                            right = size.width,
-                            bottom = size.height,
-                            radiusX = r,
-                            radiusY = r,
-                        ),
-                    )
-                }
-            return Outline.Generic(path)
-        }
-
-        val w = size.width
-        val h = size.height
-        val tw = with(density) { tailWidth.toPx() }.coerceAtMost(w * 0.25f)
-        val th = with(density) { tailHeight.toPx() }.coerceAtMost(h * 0.6f)
-        val r = with(density) { cornerRadius.toPx() }.coerceAtMost(minOf((w - tw) / 2f, h / 2f))
-        val tipR = with(density) { 2.dp.toPx() }
-
-        val path =
-            Path().apply {
-                if (isOutgoing) {
-                    val bodyRight = w - tw
-                    moveTo(r, 0f)
-                    lineTo(w - tipR, 0f)
-                    quadraticTo(w, 0f, w - tipR * 0.6f, tipR * 1.1f)
-                    cubicTo(
-                        w - tw * 0.25f,
-                        th * 0.45f,
-                        bodyRight,
-                        th * 0.72f,
-                        bodyRight,
-                        th,
-                    )
-                    lineTo(bodyRight, h - r)
-                    arcTo(Rect(bodyRight - 2 * r, h - 2 * r, bodyRight, h), 0f, 90f, false)
-                    arcTo(Rect(0f, h - 2 * r, 2 * r, h), 90f, 90f, false)
-                    arcTo(Rect(0f, 0f, 2 * r, 2 * r), 180f, 90f, false)
-                    close()
-                } else {
-                    val bodyLeft = tw
-                    moveTo(bodyLeft, th)
-                    cubicTo(
-                        bodyLeft,
-                        th * 0.72f,
-                        tw * 0.25f,
-                        th * 0.45f,
-                        tipR * 0.6f,
-                        tipR * 1.1f,
-                    )
-                    quadraticTo(0f, 0f, tipR, 0f)
-                    lineTo(w - r, 0f)
-                    arcTo(Rect(w - 2 * r, 0f, w, 2 * r), -90f, 90f, false)
-                    arcTo(Rect(w - 2 * r, h - 2 * r, w, h), 0f, 90f, false)
-                    arcTo(Rect(bodyLeft, h - 2 * r, bodyLeft + 2 * r, h), 90f, 90f, false)
-                    lineTo(bodyLeft, th)
-                    close()
-                }
-            }
-        return Outline.Generic(path)
-    }
-}
-
-internal fun resolveBubbleShape(
-    isOutgoing: Boolean,
-    isFirstInGroup: Boolean,
-): Shape =
-    WhatsAppBubbleShape(
-        isOutgoing = isOutgoing,
-        hasTail = isFirstInGroup,
-    )
 
 @Composable
 private fun HeartbeatPulseText(
@@ -1675,7 +1451,7 @@ private fun InlineFooterText(
 }
 
 @Composable
-private fun MessageBubbleBodyText(
+internal fun MessageBubbleBodyText(
     messageId: String = "",
     body: String,
     detectedEntities: List<ChatDetectedEntity>,

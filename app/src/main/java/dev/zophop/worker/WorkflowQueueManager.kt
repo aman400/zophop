@@ -516,6 +516,7 @@ class WorkflowQueueManager @Inject constructor(
                 NodeType.NTFY_ACTION,
                 NodeType.GOTIFY_ACTION,
                 NodeType.P2P_MESSAGE_ACTION,
+                NodeType.COMPANION_NOTIFICATION_ACTION,
             )
         private val mutex = Mutex()
         private val scopeExceptionHandler =

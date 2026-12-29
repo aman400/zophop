@@ -43,6 +43,7 @@ object NodeConfigValidator {
         when {
             nodeType.contains("SEND_SMS_ACTION", ignoreCase = true) -> validateSmsAction(config)
             nodeType.contains("SEND_NOTIFICATION_ACTION", ignoreCase = true) -> validateNotificationAction(config)
+            nodeType.contains("COMPANION_NOTIFICATION_ACTION", ignoreCase = true) -> validateNotificationAction(config)
             nodeType.contains("MESSAGE_SINK_ACTION", ignoreCase = true) -> validateMessageSinkAction(config)
             nodeType.contains("HTTP_ACTION", ignoreCase = true) -> validateHttpAction(config)
             nodeType.contains("TELEGRAM_ACTION", ignoreCase = true) -> validateTelegramAction(config)

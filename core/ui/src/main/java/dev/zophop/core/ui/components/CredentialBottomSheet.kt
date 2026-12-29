@@ -230,10 +230,17 @@ fun CredentialBottomSheet(
                     }
                 }
 
+                CredentialTypeSelector(
+                    selectedTypeId = selectedTypeId,
+                    activeSpec = activeSpec,
+                    credentialSpecs = credentialSpecs,
+                    onTypeSelected = { selectedTypeId = it },
+                )
+
                 InfoTooltipField(
                     value = name,
                     onValueChange = { name = it },
-                    label = "Credential Name",
+                    label = "Credential Name *",
                     tooltipText = "Unique display name for identifying this set of authentication credentials in your vault.",
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -244,13 +251,6 @@ fun CredentialBottomSheet(
                         linkedPreconditionCount = linkedPreconditionCount,
                     )
                 }
-
-                CredentialTypeSelector(
-                    selectedTypeId = selectedTypeId,
-                    activeSpec = activeSpec,
-                    credentialSpecs = credentialSpecs,
-                    onTypeSelected = { selectedTypeId = it },
-                )
 
                 if (isMissingPlugin) {
                     CredentialMissingPluginBanner(credentialType = selectedTypeId)
@@ -415,7 +415,7 @@ private fun CredentialTypeSelector(
             value = activeSpecLabel,
             onValueChange = {},
             readOnly = true,
-            label = { Text("Credential Type") },
+            label = { Text("Credential Type *") },
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expandedTypeMenu) },
             modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
         )
@@ -464,6 +464,15 @@ private fun CredentialFieldsList(
             key(activeSpec.typeId, field.key) {
                 val currentVal = credentialDataMap[field.key] ?: ""
                 val isLockedPeerId = isEditingExisting && isP2pIdentityType && field.key == "peerId"
+                val isRequired =
+                    !field.label.contains("optional", ignoreCase = true) &&
+                        field.tooltip?.contains("optional", ignoreCase = true) != true
+                val displayLabel =
+                    if (isRequired && !isLockedPeerId && !field.label.trimEnd().endsWith("*")) {
+                        "${field.label} *"
+                    } else {
+                        field.label
+                    }
                 when (field) {
                     is dev.zophop.plugin.api.ConfigFieldSpec.TextField -> {
                         val isSensitive =
@@ -476,7 +485,7 @@ private fun CredentialFieldsList(
                             OutlinedTextField(
                                 value = currentVal,
                                 onValueChange = {},
-                                label = { Text(field.label) },
+                                label = { Text(displayLabel) },
                                 readOnly = true,
                                 enabled = false,
                                 singleLine = true,
@@ -489,7 +498,7 @@ private fun CredentialFieldsList(
                             SensitiveTextField(
                                 value = currentVal,
                                 onValueChange = { newValue -> onDataChanged(credentialDataMap + (field.key to newValue)) },
-                                label = field.label,
+                                label = displayLabel,
                                 tooltipText = field.tooltip ?: field.label,
                                 isLockEnabled = isLockEnabled,
                                 modifier = Modifier.fillMaxWidth(),
@@ -498,7 +507,7 @@ private fun CredentialFieldsList(
                             InfoTooltipField(
                                 value = currentVal,
                                 onValueChange = { newValue -> onDataChanged(credentialDataMap + (field.key to newValue)) },
-                                label = field.label,
+                                label = displayLabel,
                                 tooltipText = field.tooltip ?: field.label,
                                 placeholder = field.placeholder,
                                 modifier = Modifier.fillMaxWidth(),
