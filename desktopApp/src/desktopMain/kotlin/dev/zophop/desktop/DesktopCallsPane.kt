@@ -38,7 +38,9 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.PhoneInTalk
+import androidx.compose.material.icons.filled.ScreenShare
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.StopScreenShare
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material.icons.filled.VolumeUp
@@ -930,6 +932,31 @@ private fun WhatsAppCallStage(
                 }
             }
 
+            if (callState.isLocalScreenSharing || callState.isRemoteScreenSharing) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color =
+                        if (callState.isLocalScreenSharing) {
+                            Color(0xFF00A884).copy(alpha = 0.9f)
+                        } else {
+                            Color(0xFF1F2C34).copy(alpha = 0.9f)
+                        },
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 56.dp),
+                ) {
+                    Text(
+                        text =
+                            if (callState.isLocalScreenSharing) {
+                                "You are sharing your screen"
+                            } else {
+                                "${callState.peerName.ifBlank { "Peer" }} is sharing screen"
+                            },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                    )
+                }
+            }
+
             // Local PiP preview
             if (callState.phase != CallPhase.ENDED && localVideoFrame != null && callState.isVideoCall && callState.isLocalVideoEnabled) {
                 Surface(
@@ -993,6 +1020,29 @@ private fun WhatsAppCallStage(
                                 contentDescription = "Toggle Camera",
                                 tint = if (callState.isLocalVideoEnabled) Color.White else Color.Black,
                             )
+                        }
+                        if (callState.isVideoCall) {
+                            IconButton(
+                                onClick = {
+                                    if (callState.isLocalScreenSharing) {
+                                        container.callCoordinator.stopScreenShare()
+                                    } else {
+                                        container.callCoordinator.startScreenShare()
+                                    }
+                                },
+                                enabled = callState.phase == CallPhase.ACTIVE,
+                                modifier =
+                                    Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .background(if (callState.isLocalScreenSharing) Color.White else Color(0xFF2A3942)),
+                            ) {
+                                Icon(
+                                    if (callState.isLocalScreenSharing) Icons.Default.StopScreenShare else Icons.Default.ScreenShare,
+                                    contentDescription = if (callState.isLocalScreenSharing) "Stop Screen Share" else "Share Screen",
+                                    tint = if (callState.isLocalScreenSharing) Color.Black else Color.White,
+                                )
+                            }
                         }
                         IconButton(
                             onClick = { container.callCoordinator.toggleMute() },

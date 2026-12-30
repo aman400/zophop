@@ -266,6 +266,40 @@ class CallCoordinator(
                         }
                     }
                 }
+
+                override fun onLocalScreenShareStateChanged(active: Boolean) {
+                    scope.launch {
+                        val packetToSend =
+                            stateMutex.withLock {
+                                val current = _sessionState.value
+                                if (!current.isCallInProgress || !current.isVideoCall) return@withLock null
+                                if (current.isLocalScreenSharing == active) return@withLock null
+                                val updated = current.copy(isLocalScreenSharing = active)
+                                _sessionState.value = updated
+                                if (updated.phase != CallPhase.INCOMING_RINGING) {
+                                    uiNotifier.onOutgoingOrActiveCallUpdated(updated)
+                                }
+                                if (canSendLocalIce) {
+                                    P2pCallSignalPacket(
+                                        callId = updated.callId,
+                                        type = P2pCallSignalType.SCREEN_SHARE_STATE,
+                                        mediaType = updated.mediaType,
+                                        videoEnabled = updated.isLocalVideoEnabled || active,
+                                        screenSharing = active,
+                                        sentAt = clock(),
+                                    ) to updated.peerId
+                                } else {
+                                    null
+                                }
+                            }
+                        if (packetToSend != null) {
+                            sendMidCallSignalWithRetry(
+                                peerId = packetToSend.second,
+                                packet = packetToSend.first,
+                            )
+                        }
+                    }
+                }
             },
         )
     }
@@ -703,8 +737,16 @@ class CallCoordinator(
                     val current = _sessionState.value
                     if (!current.isCallInProgress || !current.isVideoCall) return@withLock null
                     val actualEnabled = enabled && transportBridge.isCameraPermissionGranted()
+                    val stoppingScreenShare = current.isLocalScreenSharing && actualEnabled
+                    if (stoppingScreenShare) {
+                        mediaEngine.stopScreenShare()
+                    }
                     mediaEngine.setLocalVideoEnabled(actualEnabled)
-                    val updated = current.copy(isLocalVideoEnabled = actualEnabled)
+                    val updated =
+                        current.copy(
+                            isLocalVideoEnabled = actualEnabled,
+                            isLocalScreenSharing = if (stoppingScreenShare) false else current.isLocalScreenSharing,
+                        )
                     _sessionState.value = updated
                     if (updated.phase != CallPhase.INCOMING_RINGING) {
                         uiNotifier.onOutgoingOrActiveCallUpdated(updated)
@@ -715,6 +757,90 @@ class CallCoordinator(
                             type = P2pCallSignalType.VIDEO_STATE,
                             mediaType = updated.mediaType,
                             videoEnabled = actualEnabled,
+                            screenSharing = updated.isLocalScreenSharing,
+                            sentAt = clock(),
+                        ) to updated.peerId
+                    } else {
+                        null
+                    }
+                }
+            if (packetToSend != null) {
+                sendMidCallSignalWithRetry(
+                    peerId = packetToSend.second,
+                    packet = packetToSend.first,
+                )
+            }
+        }
+    }
+
+    fun startScreenShare(permissionResultData: Any? = null) {
+        scope.launch {
+            val callId =
+                stateMutex.withLock {
+                    val current = _sessionState.value
+                    if (!current.isCallInProgress || !current.isVideoCall || current.phase != CallPhase.ACTIVE) {
+                        return@withLock null
+                    }
+                    if (current.isLocalScreenSharing) return@withLock null
+                    current.callId
+                } ?: return@launch
+
+            val result = mediaEngine.startScreenShare(permissionResultData)
+            if (result.isFailure) return@launch
+
+            val packetToSend =
+                stateMutex.withLock {
+                    val current = _sessionState.value
+                    if (!current.isCallInProgress || current.callId != callId || !current.isVideoCall) {
+                        return@withLock null
+                    }
+                    if (current.isLocalScreenSharing) return@withLock null
+                    val updated = current.copy(isLocalScreenSharing = true)
+                    _sessionState.value = updated
+                    uiNotifier.onOutgoingOrActiveCallUpdated(updated)
+                    if (canSendLocalIce) {
+                        P2pCallSignalPacket(
+                            callId = updated.callId,
+                            type = P2pCallSignalType.SCREEN_SHARE_STATE,
+                            mediaType = updated.mediaType,
+                            videoEnabled = true,
+                            screenSharing = true,
+                            sentAt = clock(),
+                        ) to updated.peerId
+                    } else {
+                        null
+                    }
+                }
+            if (packetToSend != null) {
+                sendMidCallSignalWithRetry(
+                    peerId = packetToSend.second,
+                    packet = packetToSend.first,
+                )
+            }
+        }
+    }
+
+    fun stopScreenShare() {
+        scope.launch {
+            val packetToSend =
+                stateMutex.withLock {
+                    val current = _sessionState.value
+                    if (!current.isCallInProgress || !current.isVideoCall || !current.isLocalScreenSharing) {
+                        return@withLock null
+                    }
+                    mediaEngine.stopScreenShare()
+                    val updated = current.copy(isLocalScreenSharing = false)
+                    _sessionState.value = updated
+                    if (updated.phase != CallPhase.INCOMING_RINGING) {
+                        uiNotifier.onOutgoingOrActiveCallUpdated(updated)
+                    }
+                    if (canSendLocalIce) {
+                        P2pCallSignalPacket(
+                            callId = updated.callId,
+                            type = P2pCallSignalType.SCREEN_SHARE_STATE,
+                            mediaType = updated.mediaType,
+                            videoEnabled = updated.isLocalVideoEnabled,
+                            screenSharing = false,
                             sentAt = clock(),
                         ) to updated.peerId
                     } else {
@@ -732,7 +858,9 @@ class CallCoordinator(
 
     fun switchCamera() {
         val current = _sessionState.value
-        if (!current.isCallInProgress || !current.isVideoCall || !current.isLocalVideoEnabled) return
+        if (!current.isCallInProgress || !current.isVideoCall || !current.isLocalVideoEnabled || current.isLocalScreenSharing) {
+            return
+        }
         mediaEngine.switchCamera()
     }
 
@@ -851,6 +979,8 @@ class CallCoordinator(
                     handleInboundVideoStateLocked(senderPeerId, packet)
                 P2pCallSignalType.AUDIO_STATE ->
                     handleInboundAudioStateLocked(senderPeerId, packet)
+                P2pCallSignalType.SCREEN_SHARE_STATE ->
+                    handleInboundScreenShareStateLocked(senderPeerId, packet)
             }
         }
     }
@@ -1160,8 +1290,28 @@ class CallCoordinator(
     ) {
         val current = _sessionState.value
         if (!matchesActiveCall(current, senderPeerId, packet.callId) || !current.isVideoCall) return
-        if (current.isRemoteVideoEnabled != packet.videoEnabled) {
-            _sessionState.value = current.copy(isRemoteVideoEnabled = packet.videoEnabled)
+        val effectiveVideoEnabled = packet.videoEnabled || current.isRemoteScreenSharing
+        if (current.isRemoteVideoEnabled != effectiveVideoEnabled) {
+            _sessionState.value = current.copy(isRemoteVideoEnabled = effectiveVideoEnabled)
+        }
+    }
+
+    private fun handleInboundScreenShareStateLocked(
+        senderPeerId: String,
+        packet: P2pCallSignalPacket,
+    ) {
+        val current = _sessionState.value
+        if (!matchesActiveCall(current, senderPeerId, packet.callId) || !current.isVideoCall) return
+        val nextRemoteScreenSharing = packet.screenSharing
+        val nextRemoteVideoEnabled = if (nextRemoteScreenSharing) true else packet.videoEnabled
+        if (current.isRemoteScreenSharing != nextRemoteScreenSharing ||
+            current.isRemoteVideoEnabled != nextRemoteVideoEnabled
+        ) {
+            _sessionState.value =
+                current.copy(
+                    isRemoteScreenSharing = nextRemoteScreenSharing,
+                    isRemoteVideoEnabled = nextRemoteVideoEnabled,
+                )
         }
     }
 

@@ -68,6 +68,8 @@ fun P2pCallTraversalSettingsCard(
     audioQuality: String = CallAudioQualityPreset.STANDARD.key,
     onSelectVideoQuality: (String) -> Unit = {},
     onSelectAudioQuality: (String) -> Unit = {},
+    autoPipOnScreenShare: Boolean = true,
+    onToggleAutoPipOnScreenShare: (Boolean) -> Unit = {},
     onOpenCredentials: (() -> Unit)? = null,
 ) {
     var showTurnCredMenu by remember { mutableStateOf(false) }
@@ -346,6 +348,31 @@ fun P2pCallTraversalSettingsCard(
                         )
                     }
                 }
+            }
+
+            HorizontalDivider()
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = "Auto-minimize (PiP) on screen share",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = "Enter Picture-in-Picture automatically when screen sharing starts",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = autoPipOnScreenShare,
+                    onCheckedChange = onToggleAutoPipOnScreenShare,
+                )
             }
         }
     }

@@ -4,17 +4,21 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.projection.MediaProjection
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.DisplayMetrics
+import android.view.WindowManager
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import androidx.core.telecom.CallsManager
@@ -53,7 +57,9 @@ import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RTCStats
 import org.webrtc.RtpReceiver
+import org.webrtc.RtpSender
 import org.webrtc.RtpTransceiver
+import org.webrtc.ScreenCapturerAndroid
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
@@ -117,6 +123,19 @@ class WebRtcCallMediaEngine
 
         @Volatile
         private var localVideoTrack: VideoTrack? = null
+
+        private var localVideoSender: RtpSender? = null
+
+        private var screenCapturer: ScreenCapturerAndroid? = null
+
+        private var screenSurfaceTextureHelper: SurfaceTextureHelper? = null
+
+        private var screenVideoSource: VideoSource? = null
+
+        private var screenVideoTrack: VideoTrack? = null
+
+        @Volatile
+        private var isScreenSharing: Boolean = false
 
         @Volatile
         private var remoteVideoTrack: VideoTrack? = null
@@ -316,6 +335,7 @@ class WebRtcCallMediaEngine
             desiredLocalVideoEnabled = enabled
             engineScope.launch(webrtcDispatcher) {
                 if (currentMediaType != P2pCallMediaType.VIDEO || isDisposingOrClosed) return@launch
+                if (isScreenSharing) return@launch
                 val canCapture = enabled && hasCameraPermission() && !isCameraSuspendedForBackground
                 localVideoTrack?.setEnabled(enabled && hasCameraPermission())
                 if (canCapture) {
@@ -330,11 +350,83 @@ class WebRtcCallMediaEngine
             isCameraSuspendedForBackground = suspended
             engineScope.launch(webrtcDispatcher) {
                 if (currentMediaType != P2pCallMediaType.VIDEO || isDisposingOrClosed) return@launch
+                if (isScreenSharing) return@launch
                 if (suspended) {
                     stopCameraCaptureLocked()
                 } else if (desiredLocalVideoEnabled && hasCameraPermission()) {
                     startCameraCaptureLocked()
                 }
+            }
+        }
+
+        override suspend fun startScreenShare(permissionResultData: Any?): Result<Unit> =
+            withContext(webrtcDispatcher) {
+                val intent =
+                    permissionResultData as? Intent
+                        ?: return@withContext Result.failure(
+                            IllegalArgumentException("Missing MediaProjection permission intent"),
+                        )
+                if (currentMediaType != P2pCallMediaType.VIDEO || isDisposingOrClosed) {
+                    return@withContext Result.failure(
+                        IllegalStateException("Screen share requires an active video call"),
+                    )
+                }
+                val factory =
+                    peerConnectionFactory
+                        ?: return@withContext Result.failure(IllegalStateException("Factory not initialized"))
+                val sender =
+                    localVideoSender
+                        ?: return@withContext Result.failure(IllegalStateException("No video sender"))
+                if (isScreenSharing) return@withContext Result.success(Unit)
+
+                runCatching {
+                    stopCameraCaptureLocked()
+                    val localSink = localVideoSink
+                    if (localSink != null) {
+                        localVideoTrack?.let { runCatching { it.removeSink(localSink) } }
+                    }
+
+                    val helper = SurfaceTextureHelper.create("zophop-screen-capture", ensureEglBase().eglBaseContext)
+                    val sSource = factory.createVideoSource(true)
+                    val sTrack = factory.createVideoTrack(LOCAL_SCREEN_TRACK_ID, sSource)
+                    sTrack.setEnabled(true)
+
+                    val capturer =
+                        ScreenCapturerAndroid(
+                            intent,
+                            object : MediaProjection.Callback() {
+                                override fun onStop() {
+                                    engineScope.launch(webrtcDispatcher) {
+                                        if (isScreenSharing && !isDisposingOrClosed) {
+                                            stopScreenShareLocked(notifyListener = true)
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                    val (width, height, fps) = resolveScreenCaptureSize()
+                    capturer.initialize(helper, appContext, sSource.capturerObserver)
+                    capturer.startCapture(width, height, fps)
+
+                    sender.setTrack(sTrack, false)
+                    if (localSink != null) {
+                        runCatching { sTrack.addSink(localSink) }
+                    }
+
+                    screenSurfaceTextureHelper = helper
+                    screenVideoSource = sSource
+                    screenVideoTrack = sTrack
+                    screenCapturer = capturer
+                    isScreenSharing = true
+                }.onFailure {
+                    stopScreenShareLocked(notifyListener = false)
+                }
+            }
+
+        override fun stopScreenShare() {
+            engineScope.launch(webrtcDispatcher) {
+                if (!isScreenSharing) return@launch
+                stopScreenShareLocked(notifyListener = true)
             }
         }
 
@@ -636,6 +728,7 @@ class WebRtcCallMediaEngine
                 runCatching { vTrack.addSink(sink) }
             }
             val sender = pc.addTrack(vTrack, listOf(LOCAL_MEDIA_STREAM_ID))
+            localVideoSender = sender
             val vq = currentVideoQuality
             runCatching {
                 val params = sender?.parameters
@@ -648,7 +741,7 @@ class WebRtcCallMediaEngine
                     sender.setParameters(params)
                 }
             }
-            if (desiredLocalVideoEnabled && hasCameraPermission() && !isCameraSuspendedForBackground) {
+            if (!isScreenSharing && desiredLocalVideoEnabled && hasCameraPermission() && !isCameraSuspendedForBackground) {
                 startCameraCaptureLocked()
             }
         }
@@ -702,9 +795,64 @@ class WebRtcCallMediaEngine
             videoCapturer = null
         }
 
+        private fun stopScreenShareLocked(notifyListener: Boolean) {
+            val wasSharing = isScreenSharing
+            isScreenSharing = false
+            val localSink = localVideoSink
+            if (localSink != null) {
+                screenVideoTrack?.let { runCatching { it.removeSink(localSink) } }
+            }
+            runCatching { screenCapturer?.stopCapture() }
+            runCatching { screenCapturer?.dispose() }
+            screenCapturer = null
+
+            if (!isDisposingOrClosed) {
+                val camTrack = localVideoTrack
+                if (camTrack != null) {
+                    runCatching { localVideoSender?.setTrack(camTrack, false) }
+                    camTrack.setEnabled(desiredLocalVideoEnabled && hasCameraPermission())
+                    if (localSink != null) {
+                        runCatching { camTrack.addSink(localSink) }
+                    }
+                }
+                if (desiredLocalVideoEnabled && hasCameraPermission() && !isCameraSuspendedForBackground) {
+                    startCameraCaptureLocked()
+                }
+            }
+
+            runCatching { screenVideoTrack?.dispose() }
+            screenVideoTrack = null
+            runCatching { screenVideoSource?.dispose() }
+            screenVideoSource = null
+            runCatching { screenSurfaceTextureHelper?.dispose() }
+            screenSurfaceTextureHelper = null
+
+            if (wasSharing && notifyListener && !isDisposingOrClosed) {
+                listener?.onLocalScreenShareStateChanged(false)
+            }
+        }
+
+        private fun resolveScreenCaptureSize(): Triple<Int, Int, Int> {
+            val metrics = DisplayMetrics()
+            val windowManager = appContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+            @Suppress("DEPRECATION")
+            windowManager?.defaultDisplay?.getRealMetrics(metrics)
+            val rawW = metrics.widthPixels.takeIf { it > 0 } ?: appContext.resources.displayMetrics.widthPixels.coerceAtLeast(720)
+            val rawH = metrics.heightPixels.takeIf { it > 0 } ?: appContext.resources.displayMetrics.heightPixels.coerceAtLeast(1280)
+            val maxDim = currentVideoQuality.maxWidth.coerceAtLeast(720)
+            val longest = maxOf(rawW, rawH)
+            val scale = if (longest > maxDim) maxDim.toFloat() / longest.toFloat() else 1f
+            val w = ((rawW * scale).toInt().coerceAtLeast(2) and 1.inv())
+            val h = ((rawH * scale).toInt().coerceAtLeast(2) and 1.inv())
+            val fps = currentVideoQuality.maxFps.coerceIn(15, 30)
+            return Triple(w, h, fps)
+        }
+
         private fun releaseMediaResourcesLocked(clearUiSinks: Boolean) {
             stopRemoteSpeakingMonitor()
+            stopScreenShareLocked(notifyListener = false)
             stopCameraCaptureLocked()
+            localVideoSender = null
             val localSink = localVideoSink
             if (localSink != null) {
                 localVideoTrack?.let { runCatching { it.removeSink(localSink) } }
@@ -1528,6 +1676,7 @@ class WebRtcCallMediaEngine
             private const val LOCAL_VIDEO_TRACK_ID = "zophop-video-0"
             private const val LOCAL_MEDIA_STREAM_ID = "zophop-stream-0"
             private const val SDP_OPERATION_TIMEOUT_MS = 10_000L
+            private const val LOCAL_SCREEN_TRACK_ID = "zophop-screen-v0"
             private const val REMOTE_SPEAKING_POLL_INTERVAL_MS = 250L
             private const val REMOTE_SPEAKING_AUDIO_LEVEL_THRESHOLD = 0.02
             private const val REMOTE_SPEAKING_HANGOVER_MS = 550L

@@ -149,6 +149,7 @@ data class MainUiState(
     val p2pCallTurnCredentialId: String = "",
     val p2pCallVideoQuality: String = AppSettings.CALL_VIDEO_QUALITY_HD,
     val p2pCallAudioQuality: String = AppSettings.CALL_AUDIO_QUALITY_STANDARD,
+    val p2pCallAutoPipOnScreenShare: Boolean = true,
     val immichCredentialId: String = "",
     val immichAutoSaveImages: Boolean = false,
     val immichAutoSaveVideos: Boolean = false,
@@ -273,6 +274,7 @@ data class ChatSettingsUiState(
     val p2pCallTurnCredentialId: String = "",
     val p2pCallVideoQuality: String = AppSettings.CALL_VIDEO_QUALITY_HD,
     val p2pCallAudioQuality: String = AppSettings.CALL_AUDIO_QUALITY_STANDARD,
+    val p2pCallAutoPipOnScreenShare: Boolean = true,
     val immichCredentialId: String = "",
     val immichAutoSaveImages: Boolean = false,
     val immichAutoSaveVideos: Boolean = false,
@@ -314,6 +316,7 @@ internal fun MainUiState.toChatSettingsUiState(): ChatSettingsUiState =
         p2pCallTurnCredentialId = p2pCallTurnCredentialId,
         p2pCallVideoQuality = p2pCallVideoQuality,
         p2pCallAudioQuality = p2pCallAudioQuality,
+        p2pCallAutoPipOnScreenShare = p2pCallAutoPipOnScreenShare,
         immichCredentialId = immichCredentialId,
         immichAutoSaveImages = immichAutoSaveImages,
         immichAutoSaveVideos = immichAutoSaveVideos,
@@ -855,6 +858,7 @@ class MainViewModel @Inject constructor(
                 p2pCallTurnCredentialId = s.p2pCallTurnCredentialId,
                 p2pCallVideoQuality = s.p2pCallVideoQuality,
                 p2pCallAudioQuality = s.p2pCallAudioQuality,
+                p2pCallAutoPipOnScreenShare = s.p2pCallAutoPipOnScreenShare,
                 immichCredentialId = s.immichCredentialId,
                 immichAutoSaveImages = s.immichAutoSaveImages,
                 immichAutoSaveVideos = s.immichAutoSaveVideos,
@@ -1113,6 +1117,11 @@ class MainViewModel @Inject constructor(
                 p2pCallVideoQuality = videoQuality ?: current.p2pCallVideoQuality,
                 p2pCallAudioQuality = audioQuality ?: current.p2pCallAudioQuality,
             )
+        saveCurrentSettings()
+    }
+
+    fun updateP2pCallAutoPipOnScreenShare(enabled: Boolean) {
+        _uiState.value = _uiState.value.copy(p2pCallAutoPipOnScreenShare = enabled)
         saveCurrentSettings()
     }
 
@@ -2478,6 +2487,7 @@ class MainViewModel @Inject constructor(
                 p2pCallTurnCredentialId = current.p2pCallTurnCredentialId,
                 p2pCallVideoQuality = current.p2pCallVideoQuality,
                 p2pCallAudioQuality = current.p2pCallAudioQuality,
+                p2pCallAutoPipOnScreenShare = current.p2pCallAutoPipOnScreenShare,
                 immichCredentialId = current.immichCredentialId,
                 immichAutoSaveImages = current.immichAutoSaveImages,
                 immichAutoSaveVideos = current.immichAutoSaveVideos,

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -42,6 +44,8 @@ import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.ScreenShare
+import androidx.compose.material.icons.filled.StopScreenShare
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material3.FilledIconButton
@@ -104,6 +108,7 @@ internal fun VideoCallScreen(
     onToggleMute: () -> Unit,
     onToggleVideo: () -> Unit,
     onSwitchCamera: () -> Unit,
+    onToggleScreenShare: () -> Unit = {},
     onSelectAudioDevice: (CallAudioDevice) -> Unit,
     onMinimize: () -> Unit,
     localVideoContent: (@Composable (Modifier, Boolean) -> Unit)?,
@@ -189,6 +194,9 @@ internal fun VideoCallScreen(
         val pipWidthDp = 108.dp
         val pipHeightDp = 164.dp
         val edgeMarginPx = with(density) { 16.dp.toPx() }
+        val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
+        val topReservedPx =
+            statusBarTopPx + with(density) { if (effectiveControlsVisible) 124.dp.toPx() else 16.dp.toPx() }
         val bottomReservedPx = with(density) { if (effectiveControlsVisible) 138.dp.toPx() else 28.dp.toPx() }
         val maxWidthPx = with(density) { (maxWidth - pipWidthDp).toPx().coerceAtLeast(0f) }
         val maxHeightPx = with(density) { (maxHeight - pipHeightDp).toPx().coerceAtLeast(0f) }
@@ -203,11 +211,11 @@ internal fun VideoCallScreen(
 
         var hasInitializedPipPos by remember(state.callId) { mutableStateOf(false) }
 
-        LaunchedEffect(maxWidthPx, maxHeightPx, effectiveControlsVisible) {
+        LaunchedEffect(maxWidthPx, maxHeightPx, effectiveControlsVisible, topReservedPx) {
             val minX = edgeMarginPx
             val maxX = (maxWidthPx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
-            val minY = edgeMarginPx
-            val maxY = (maxHeightPx - bottomReservedPx).coerceAtLeast(edgeMarginPx)
+            val minY = topReservedPx
+            val maxY = (maxHeightPx - bottomReservedPx).coerceAtLeast(topReservedPx)
 
             val currentX = pipAnimX.value.coerceIn(minX, maxX)
             val currentY = pipAnimY.value.coerceIn(minY, maxY)
@@ -320,8 +328,8 @@ internal fun VideoCallScreen(
                                 onDragEnd = {
                                     val minX = edgeMarginPx
                                     val maxX = (maxWidthPx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
-                                    val minY = edgeMarginPx
-                                    val maxY = (maxHeightPx - bottomReservedPx).coerceAtLeast(edgeMarginPx)
+                                    val minY = topReservedPx
+                                    val maxY = (maxHeightPx - bottomReservedPx).coerceAtLeast(topReservedPx)
 
                                     val targetX = if (pipAnimX.value < (minX + maxX) / 2f) minX else maxX
                                     val targetY = if (pipAnimY.value < (minY + maxY) / 2f) minY else maxY
@@ -348,8 +356,8 @@ internal fun VideoCallScreen(
                                 onDragCancel = {
                                     val minX = edgeMarginPx
                                     val maxX = (maxWidthPx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
-                                    val minY = edgeMarginPx
-                                    val maxY = (maxHeightPx - bottomReservedPx).coerceAtLeast(edgeMarginPx)
+                                    val minY = topReservedPx
+                                    val maxY = (maxHeightPx - bottomReservedPx).coerceAtLeast(topReservedPx)
 
                                     val targetX = if (pipAnimX.value < (minX + maxX) / 2f) minX else maxX
                                     val targetY = if (pipAnimY.value < (minY + maxY) / 2f) minY else maxY
@@ -377,8 +385,8 @@ internal fun VideoCallScreen(
                                     change.consume()
                                     val minX = edgeMarginPx
                                     val maxX = (maxWidthPx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
-                                    val minY = edgeMarginPx
-                                    val maxY = (maxHeightPx - bottomReservedPx).coerceAtLeast(edgeMarginPx)
+                                    val minY = topReservedPx
+                                    val maxY = (maxHeightPx - bottomReservedPx).coerceAtLeast(topReservedPx)
 
                                     val newX = (pipAnimX.value + dragAmount.x).coerceIn(minX, maxX)
                                     val newY = (pipAnimY.value + dragAmount.y).coerceIn(minY, maxY)
@@ -513,6 +521,7 @@ internal fun VideoCallScreen(
                                 onToggleVideo()
                             }
                         },
+                        onToggleScreenShare = onToggleScreenShare,
                         onAudioButtonClick = {
                             val showSheet = quickDevices.size > 2 || !hasBluetoothPermission
                             if (showSheet) {
@@ -608,6 +617,43 @@ internal fun VideoTopHudOverlay(
                 darkOverlayStyle = true,
                 modifier = Modifier.padding(top = 8.dp),
             )
+        }
+
+        if (state.isLocalScreenSharing) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = WhatsAppAcceptGreen.copy(alpha = 0.88f),
+                modifier =
+                    Modifier
+                        .padding(top = 8.dp)
+                        .testTag("call_local_screenshare_badge"),
+            ) {
+                Text(
+                    text = "You are sharing your screen",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+        }
+        if (state.isRemoteScreenSharing) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color.Black.copy(alpha = 0.68f),
+                modifier =
+                    Modifier
+                        .padding(top = 8.dp)
+                        .testTag("call_remote_screenshare_badge"),
+            ) {
+                Text(
+                    text = "$peerDisplayName is sharing screen",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
         }
 
         if (!hasMicPermission && state.isCallInProgress) {
@@ -818,6 +864,11 @@ internal fun VideoPipContent(
                 label = "Camera off",
             )
         }
+    } else if (state.isLocalScreenSharing) {
+        PipCameraOffBadge(
+            initials = null,
+            label = "Sharing screen",
+        )
     } else if (state.isLocalVideoEnabled && hasCameraPermission && localVideoContent != null) {
         localVideoContent(Modifier.fillMaxSize(), true)
     } else {
@@ -916,6 +967,7 @@ internal fun WhatsAppVideoControlsBar(
     hasBluetoothPermission: Boolean,
     onSwitchCamera: () -> Unit,
     onToggleVideo: () -> Unit,
+    onToggleScreenShare: () -> Unit = {},
     onAudioButtonClick: () -> Unit,
     onToggleMute: () -> Unit,
     onEndCall: () -> Unit,
@@ -936,16 +988,16 @@ internal fun WhatsAppVideoControlsBar(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 14.dp),
+                    .padding(horizontal = 10.dp, vertical = 14.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             FilledTonalIconButton(
                 onClick = onSwitchCamera,
-                enabled = isCameraOn,
+                enabled = isCameraOn && !state.isLocalScreenSharing,
                 modifier =
                     Modifier
-                        .size(48.dp)
+                        .size(44.dp)
                         .testTag("call_switch_camera_button"),
                 colors =
                     IconButtonDefaults.filledTonalIconButtonColors(
@@ -965,7 +1017,7 @@ internal fun WhatsAppVideoControlsBar(
                 onClick = onToggleVideo,
                 modifier =
                     Modifier
-                        .size(48.dp)
+                        .size(44.dp)
                         .testTag("call_toggle_video_button"),
                 colors =
                     IconButtonDefaults.filledTonalIconButtonColors(
@@ -976,6 +1028,30 @@ internal fun WhatsAppVideoControlsBar(
                 Icon(
                     imageVector = if (isCameraOn) Icons.Default.Videocam else Icons.Default.VideocamOff,
                     contentDescription = if (isCameraOn) "Turn off camera" else "Turn on camera",
+                )
+            }
+
+            FilledTonalIconButton(
+                onClick = onToggleScreenShare,
+                enabled = state.phase == CallPhase.ACTIVE,
+                modifier =
+                    Modifier
+                        .size(44.dp)
+                        .testTag("call_screen_share_button"),
+                colors =
+                    IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor =
+                            if (state.isLocalScreenSharing) WhatsAppActiveToggleBg else WhatsAppInactiveToggleBg,
+                        contentColor = if (state.isLocalScreenSharing) Color.Black else Color.White,
+                        disabledContainerColor = Color.White.copy(alpha = 0.08f),
+                        disabledContentColor = Color.White.copy(alpha = 0.35f),
+                    ),
+            ) {
+                Icon(
+                    imageVector =
+                        if (state.isLocalScreenSharing) Icons.Default.StopScreenShare else Icons.Default.ScreenShare,
+                    contentDescription =
+                        if (state.isLocalScreenSharing) "Stop screen share" else "Share screen",
                 )
             }
 

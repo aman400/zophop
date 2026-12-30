@@ -12,6 +12,8 @@ import android.util.Log
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -30,7 +32,13 @@ class CallForegroundService : Service() {
         val peerId = intent?.getStringExtra(EXTRA_PEER_ID).orEmpty()
         val avatarUri = intent?.getStringExtra(EXTRA_AVATAR_URI).orEmpty()
         val isVideo = intent?.getBooleanExtra(EXTRA_IS_VIDEO, false) == true
-        val fallbackLabel = if (isVideo) "Encrypted video call" else "Encrypted voice call"
+        val isScreenSharing = intent?.getBooleanExtra(EXTRA_IS_SCREEN_SHARING, false) == true
+        val fallbackLabel =
+            when {
+                isScreenSharing -> "Sharing screen"
+                isVideo -> "Encrypted video call"
+                else -> "Encrypted voice call"
+            }
         val statusText = intent?.getStringExtra(EXTRA_STATUS_TEXT).orEmpty().ifBlank { fallbackLabel }
         val isMuted = intent?.getBooleanExtra(EXTRA_IS_MUTED, false) == true
         val launchIntent = callScreenLauncher.createLaunchIntent(this)
@@ -54,15 +62,18 @@ class CallForegroundService : Service() {
                 PackageManager.PERMISSION_GRANTED
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             if (!hasMicPermission) {
+                pendingProjectionPromotion?.complete(false)
+                pendingProjectionPromotion = null
                 stopSelf()
                 return START_NOT_STICKY
             }
-            val serviceType =
-                if (isVideo && hasCameraPermission) {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-                } else {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                }
+            var serviceType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            if (isVideo && hasCameraPermission) {
+                serviceType = serviceType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            }
+            if (isScreenSharing) {
+                serviceType = serviceType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            }
             runCatching {
                 ServiceCompat.startForeground(
                     this,
@@ -70,15 +81,29 @@ class CallForegroundService : Service() {
                     notification,
                     serviceType,
                 )
+            }.onSuccess {
+                if (isScreenSharing) {
+                    pendingProjectionPromotion?.complete(true)
+                    pendingProjectionPromotion = null
+                }
             }.onFailure { error ->
                 Log.w(TAG, "Failed to start foreground call service cleanly", error)
+                pendingProjectionPromotion?.complete(false)
+                pendingProjectionPromotion = null
                 stopSelf()
             }
         } else {
             runCatching {
                 startForeground(CallNotificationHelper.ONGOING_NOTIFICATION_ID, notification)
+            }.onSuccess {
+                if (isScreenSharing) {
+                    pendingProjectionPromotion?.complete(true)
+                    pendingProjectionPromotion = null
+                }
             }.onFailure { error ->
                 Log.w(TAG, "Failed to start legacy foreground call service cleanly", error)
+                pendingProjectionPromotion?.complete(false)
+                pendingProjectionPromotion = null
                 stopSelf()
             }
         }
@@ -104,6 +129,10 @@ class CallForegroundService : Service() {
         private const val EXTRA_STATUS_TEXT = "extra_status_text"
         private const val EXTRA_IS_MUTED = "extra_is_muted"
         private const val EXTRA_IS_VIDEO = "extra_is_video"
+        private const val EXTRA_IS_SCREEN_SHARING = "extra_is_screen_sharing"
+
+        @Volatile
+        private var pendingProjectionPromotion: CompletableDeferred<Boolean>? = null
 
         @Suppress("LongParameterList")
         fun startOrUpdate(
@@ -112,6 +141,7 @@ class CallForegroundService : Service() {
             statusText: String,
             isMuted: Boolean,
             isVideo: Boolean = false,
+            isScreenSharing: Boolean = false,
             peerId: String = "",
             avatarUri: String = "",
         ) {
@@ -128,6 +158,7 @@ class CallForegroundService : Service() {
                     putExtra(EXTRA_STATUS_TEXT, statusText)
                     putExtra(EXTRA_IS_MUTED, isMuted)
                     putExtra(EXTRA_IS_VIDEO, isVideo)
+                    putExtra(EXTRA_IS_SCREEN_SHARING, isScreenSharing)
                 }
             runCatching {
                 appContext.startForegroundService(intent)
@@ -136,7 +167,33 @@ class CallForegroundService : Service() {
             }
         }
 
+        suspend fun promoteForMediaProjection(
+            context: Context,
+            peerName: String,
+            statusText: String,
+            isMuted: Boolean,
+            isVideo: Boolean,
+            peerId: String = "",
+            avatarUri: String = "",
+        ): Boolean {
+            val deferred = CompletableDeferred<Boolean>()
+            pendingProjectionPromotion = deferred
+            startOrUpdate(
+                context = context,
+                peerName = peerName,
+                statusText = statusText,
+                isMuted = isMuted,
+                isVideo = isVideo,
+                isScreenSharing = true,
+                peerId = peerId,
+                avatarUri = avatarUri,
+            )
+            return withTimeoutOrNull(3_000L) { deferred.await() } ?: false
+        }
+
         fun stop(context: Context) {
+            pendingProjectionPromotion?.complete(false)
+            pendingProjectionPromotion = null
             val appContext = context.applicationContext ?: context
             runCatching {
                 appContext.stopService(Intent(appContext, CallForegroundService::class.java))

@@ -12,20 +12,24 @@ import dev.onvoid.webrtc.RTCIceConnectionState
 import dev.onvoid.webrtc.RTCIceServer
 import dev.onvoid.webrtc.RTCOfferOptions
 import dev.onvoid.webrtc.RTCPeerConnection
+import dev.onvoid.webrtc.RTCRtpSender
 import dev.onvoid.webrtc.RTCRtpTransceiver
 import dev.onvoid.webrtc.RTCSdpType
 import dev.onvoid.webrtc.RTCSessionDescription
 import dev.onvoid.webrtc.SetSessionDescriptionObserver
 import dev.onvoid.webrtc.media.MediaDevices
+import dev.onvoid.webrtc.media.MediaStreamTrackEndedListener
 import dev.onvoid.webrtc.media.audio.AudioDeviceModule
 import dev.onvoid.webrtc.media.audio.AudioLayer
 import dev.onvoid.webrtc.media.audio.AudioOptions
 import dev.onvoid.webrtc.media.audio.AudioTrackSource
 import dev.onvoid.webrtc.media.video.VideoCaptureCapability
+import dev.onvoid.webrtc.media.video.VideoDesktopSource
 import dev.onvoid.webrtc.media.video.VideoDeviceSource
 import dev.onvoid.webrtc.media.video.VideoFrame
 import dev.onvoid.webrtc.media.video.VideoTrack
 import dev.onvoid.webrtc.media.video.VideoTrackSink
+import dev.onvoid.webrtc.media.video.desktop.ScreenCapturer
 import dev.zophop.feature.calls.domain.CallAudioDevice
 import dev.zophop.feature.calls.domain.CallAudioQualityPreset
 import dev.zophop.feature.calls.domain.CallAudioRoute
@@ -62,6 +66,10 @@ class DesktopCallMediaEngine(
     private var audioTrack: dev.onvoid.webrtc.media.audio.AudioTrack? = null
     private var videoSource: VideoDeviceSource? = null
     private var localVideoTrack: VideoTrack? = null
+    private var localVideoSender: RTCRtpSender? = null
+    private var screenSource: VideoDesktopSource? = null
+    private var screenVideoTrack: VideoTrack? = null
+    private var isScreenSharing = false
     private var remoteVideoTrack: VideoTrack? = null
     private var muted = false
     private var activeRoute = CallAudioRoute.SPEAKER
@@ -312,6 +320,7 @@ class DesktopCallMediaEngine(
                 track.setEnabled(localVideoEnabled)
                 track.addSink(localSink)
                 val sender = pc.addTrack(track, listOf("zophop_stream"))
+                localVideoSender = sender
                 val vq = activeVideoQuality
                 runCatching {
                     val params = sender.parameters
@@ -406,7 +415,81 @@ class DesktopCallMediaEngine(
 
     override fun setLocalVideoEnabled(enabled: Boolean) {
         localVideoEnabled = enabled
-        runCatching { localVideoTrack?.setEnabled(enabled) }
+        if (!isScreenSharing) {
+            runCatching { localVideoTrack?.setEnabled(enabled) }
+        }
+    }
+
+    override suspend fun startScreenShare(permissionResultData: Any?): Result<Unit> =
+        runCatching {
+            val pcf = ensureFactory()
+            val sender = localVideoSender ?: error("No active video sender")
+            if (isScreenSharing) return@runCatching
+
+            val src = VideoDesktopSource()
+            src.setFrameRate(activeVideoQuality.maxFps.coerceIn(15, 30))
+            src.setMaxFrameSize(
+                activeVideoQuality.maxWidth.coerceAtLeast(1280),
+                activeVideoQuality.maxHeight.coerceAtLeast(720),
+            )
+            if (VideoDesktopSource.isSystemPickerAvailable()) {
+                src.setUseSystemPicker(true)
+            } else {
+                val capturer = ScreenCapturer()
+                try {
+                    val firstScreen = capturer.desktopSources.firstOrNull() ?: error("No screen available to capture")
+                    src.setSourceId(firstScreen.id, false)
+                } finally {
+                    runCatching { capturer.dispose() }
+                }
+            }
+
+            val sTrack = pcf.createVideoTrack("zophop_screen", src)
+            sTrack.setEnabled(true)
+            sTrack.addTrackEndedListener(
+                MediaStreamTrackEndedListener {
+                    if (isScreenSharing) {
+                        stopScreenShareInternal(notifyListener = true)
+                    }
+                },
+            )
+            runCatching { localVideoTrack?.removeSink(localSink) }
+            sTrack.addSink(localSink)
+            src.start()
+            sender.replaceTrack(sTrack)
+
+            screenSource = src
+            screenVideoTrack = sTrack
+            isScreenSharing = true
+        }.onFailure {
+            stopScreenShareInternal(notifyListener = false)
+        }
+
+    override fun stopScreenShare() {
+        if (!isScreenSharing) return
+        stopScreenShareInternal(notifyListener = true)
+    }
+
+    private fun stopScreenShareInternal(notifyListener: Boolean) {
+        val wasSharing = isScreenSharing
+        isScreenSharing = false
+        runCatching { screenVideoTrack?.removeSink(localSink) }
+        runCatching {
+            val camTrack = localVideoTrack
+            localVideoSender?.replaceTrack(camTrack)
+            if (camTrack != null) {
+                camTrack.setEnabled(localVideoEnabled)
+                camTrack.addSink(localSink)
+            }
+        }
+        runCatching { screenVideoTrack?.dispose() }
+        screenVideoTrack = null
+        runCatching { screenSource?.stop() }
+        runCatching { screenSource?.dispose() }
+        screenSource = null
+        if (wasSharing && notifyListener) {
+            listener?.onLocalScreenShareStateChanged(false)
+        }
     }
 
     override fun selectAudioRoute(route: CallAudioRoute) {
@@ -414,6 +497,8 @@ class DesktopCallMediaEngine(
     }
 
     override fun close() {
+        stopScreenShareInternal(notifyListener = false)
+        localVideoSender = null
         runCatching { remoteVideoTrack?.removeSink(remoteSink) }
         remoteVideoTrack = null
         runCatching { localVideoTrack?.removeSink(localSink) }

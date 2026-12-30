@@ -1,6 +1,7 @@
 package dev.zophop.feature.calls.ui
 
 import android.Manifest
+import android.app.Activity
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -9,6 +10,7 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
@@ -16,6 +18,7 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -27,6 +30,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
 import dagger.hilt.android.AndroidEntryPoint
 import dev.zophop.core.ui.AppThemeMode
 import dev.zophop.core.ui.AppThemePalette
@@ -37,8 +41,10 @@ import dev.zophop.data.SettingsRepository
 import dev.zophop.feature.calls.domain.CallCoordinator
 import dev.zophop.feature.calls.domain.CallPhase
 import dev.zophop.feature.calls.domain.CallSessionState
+import dev.zophop.feature.calls.engine.CallForegroundService
 import dev.zophop.feature.calls.engine.CallNotificationHelper
 import dev.zophop.feature.calls.engine.CallVideoSurfaceView
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -74,6 +80,37 @@ class CallActivity : ComponentActivity() {
                         }
                     }
                     CallPipActions.ACTION_PIP_END_CALL -> callCoordinator.endCall()
+                }
+            }
+        }
+
+    private val screenCaptureLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val data = result.data
+            if (result.resultCode == Activity.RESULT_OK && data != null) {
+                val current = callCoordinator.sessionState.value
+                if (current.isCallInProgress && current.isVideoCall && current.phase == CallPhase.ACTIVE) {
+                    lifecycleScope.launch {
+                        val promoted =
+                            CallForegroundService.promoteForMediaProjection(
+                                context = this@CallActivity,
+                                peerName = current.peerName,
+                                statusText = "Sharing screen • ${CallNotificationHelper.statusLabelForState(current)}",
+                                isMuted = current.isMuted,
+                                isVideo = current.isVideoCall,
+                                peerId = current.peerId,
+                                avatarUri = current.avatarUri,
+                            )
+                        if (promoted) {
+                            callCoordinator.startScreenShare(data)
+                            if (settingsRepository.getSettings().p2pCallAutoPipOnScreenShare &&
+                                !isInPictureInPictureModeState &&
+                                canMinimizeToPip(current)
+                            ) {
+                                tryEnterVideoPip()
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -191,9 +228,20 @@ class CallActivity : ComponentActivity() {
                     },
                     onToggleVideo = { callCoordinator.toggleVideo() },
                     onSwitchCamera = { callCoordinator.switchCamera() },
+                    onToggleScreenShare = {
+                        if (sessionState.isLocalScreenSharing) {
+                            callCoordinator.stopScreenShare()
+                        } else if (sessionState.phase == CallPhase.ACTIVE && sessionState.isVideoCall) {
+                            val projectionManager = getSystemService(MediaProjectionManager::class.java)
+                            if (projectionManager != null) {
+                                screenCaptureLauncher.launch(projectionManager.createScreenCaptureIntent())
+                            }
+                        }
+                    },
                     isInPictureInPictureMode = isInPictureInPictureModeState,
                     localVideoContent = { modifier, isOverlay ->
                         key(isOverlay) {
+                            val mirrorLocal = sessionState.isFrontCamera && !sessionState.isLocalScreenSharing
                             AndroidView(
                                 modifier = modifier,
                                 factory = { ctx ->
@@ -201,13 +249,15 @@ class CallActivity : ComponentActivity() {
                                         context = ctx,
                                         eglBaseContext = callCoordinator.getEglBaseContext(),
                                         isOverlay = isOverlay,
-                                        mirror = sessionState.isFrontCamera,
+                                        mirror = mirrorLocal,
                                     ).also { view ->
+                                        view.setScalingType(fitToScreen = sessionState.isLocalScreenSharing)
                                         callCoordinator.attachLocalVideoSink(view.sink)
                                     }
                                 },
                                 update = { view ->
-                                    view.setMirror(sessionState.isFrontCamera)
+                                    view.setMirror(sessionState.isFrontCamera && !sessionState.isLocalScreenSharing)
+                                    view.setScalingType(fitToScreen = sessionState.isLocalScreenSharing)
                                 },
                                 onRelease = { view ->
                                     callCoordinator.detachLocalVideoSink(view.sink)
@@ -228,8 +278,12 @@ class CallActivity : ComponentActivity() {
                                         mirror = false,
                                         onFirstFrameRendered = onFirstFrame,
                                     ).also { view ->
+                                        view.setScalingType(fitToScreen = sessionState.isRemoteScreenSharing)
                                         callCoordinator.attachRemoteVideoSink(view.sink)
                                     }
+                                },
+                                update = { view ->
+                                    view.setScalingType(fitToScreen = sessionState.isRemoteScreenSharing)
                                 },
                                 onRelease = { view ->
                                     callCoordinator.detachRemoteVideoSink(view.sink)

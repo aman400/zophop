@@ -582,4 +582,40 @@ class CallScreenTest {
         composeRule.onNodeWithTag("call_ended_done_button").performClick()
         assertTrue(dismissed)
     }
+
+    @Test
+    fun videoCallScreen_displaysScreenShareButtonAndBadges() {
+        var toggled = false
+        composeRule.setContent {
+            MaterialTheme {
+                CallScreen(
+                    state =
+                        CallSessionState(
+                            callId = "call-screenshare-ui",
+                            peerId = "peer-1",
+                            peerName = "Alice",
+                            phase = CallPhase.ACTIVE,
+                            mediaType = P2pCallMediaType.VIDEO,
+                            isLocalScreenSharing = true,
+                            isRemoteScreenSharing = true,
+                        ),
+                    hasMicPermission = true,
+                    hasCameraPermission = true,
+                    onRequestMicPermission = {},
+                    onAccept = {},
+                    onDecline = {},
+                    onEndCall = {},
+                    onToggleMute = {},
+                    onSelectAudioRoute = {},
+                    onMinimize = {},
+                    onToggleScreenShare = { toggled = true },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("call_screen_share_button").assertIsDisplayed().performClick()
+        assertTrue(toggled)
+        composeRule.onNodeWithTag("call_local_screenshare_badge").assertIsDisplayed()
+        composeRule.onNodeWithTag("call_remote_screenshare_badge").assertIsDisplayed()
+    }
 }

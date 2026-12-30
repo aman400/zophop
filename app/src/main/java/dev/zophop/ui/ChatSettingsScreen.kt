@@ -296,6 +296,8 @@ fun ChatSettingsScreen(
                     audioQuality = uiState.p2pCallAudioQuality,
                     onSelectVideoQuality = { viewModel.updateP2pCallQuality(videoQuality = it) },
                     onSelectAudioQuality = { viewModel.updateP2pCallQuality(audioQuality = it) },
+                    autoPipOnScreenShare = uiState.p2pCallAutoPipOnScreenShare,
+                    onToggleAutoPipOnScreenShare = { viewModel.updateP2pCallAutoPipOnScreenShare(it) },
                     onOpenCredentials = onOpenCredentials,
                 )
             }
