@@ -45,29 +45,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.zophop.domain.model.Credential
-import dev.zophop.domain.model.CredentialType
-import java.util.Locale
 
-enum class CredentialSortOption(
-    val label: String,
-    val shortLabel: String,
-) {
-    NAME_ASC("Name (A–Z)", "A–Z"),
-    NAME_DESC("Name (Z–A)", "Z–A"),
-    CREATED_DESC("Newest created", "Newest"),
-    CREATED_ASC("Oldest created", "Oldest"),
-    UPDATED_DESC("Recently updated", "Updated"),
-}
-
-private val CREDENTIAL_TYPE_ORDER =
-    listOf(
-        CredentialType.BEARER_TOKEN,
-        CredentialType.BASIC_AUTH,
-        CredentialType.HEADER_SET,
-        CredentialType.NTFY_AUTH,
-        CredentialType.GOTIFY_AUTH,
-        CredentialType.P2P_PEER,
-    )
+typealias CredentialSortOption = dev.zophop.core.ui.credentials.CredentialSortOption
 
 fun filterAndSortCredentials(
     credentials: List<Credential>,
@@ -76,73 +55,21 @@ fun filterAndSortCredentials(
     inUseOnly: Boolean = false,
     typeFilter: String? = null,
     sortOption: CredentialSortOption = CredentialSortOption.NAME_ASC,
-): List<Credential> {
-    val trimmedQuery = searchQuery.trim()
-    val filtered =
-        credentials.filter { cred ->
-            (!inUseOnly || cred.id in linkedCredentialIds) &&
-                (typeFilter.isNullOrBlank() || cred.type.equals(typeFilter, ignoreCase = true)) &&
-                matchesCredentialQuery(cred, trimmedQuery)
-        }
-    return filtered.sortedWith(credentialComparator(sortOption))
-}
+): List<Credential> =
+    dev.zophop.core.ui.credentials.filterAndSortCredentials(
+        credentials = credentials,
+        linkedCredentialIds = linkedCredentialIds,
+        searchQuery = searchQuery,
+        inUseOnly = inUseOnly,
+        typeFilter = typeFilter,
+        sortOption = sortOption,
+    )
 
-private fun matchesCredentialQuery(
-    cred: Credential,
-    query: String,
-): Boolean {
-    if (query.isEmpty()) return true
-    if (cred.name.contains(query, ignoreCase = true)) return true
-    if (cred.type.contains(query, ignoreCase = true)) return true
-    if (cred.type.replace("_", " ").contains(query, ignoreCase = true)) return true
-    if (formatCompactCredentialTypeLabel(cred.type).contains(query, ignoreCase = true)) return true
-    if (cred.id.contains(query, ignoreCase = true)) return true
-    return false
-}
-
-private fun credentialComparator(sortOption: CredentialSortOption): Comparator<Credential> =
-    when (sortOption) {
-        CredentialSortOption.NAME_ASC ->
-            compareBy<Credential> { it.name.lowercase(Locale.ROOT) }.thenBy { it.id }
-        CredentialSortOption.NAME_DESC ->
-            compareByDescending<Credential> { it.name.lowercase(Locale.ROOT) }.thenBy { it.id }
-        CredentialSortOption.CREATED_DESC ->
-            compareByDescending<Credential> { it.createdAt }
-                .thenBy { it.name.lowercase(Locale.ROOT) }
-                .thenBy { it.id }
-        CredentialSortOption.CREATED_ASC ->
-            compareBy<Credential> { it.createdAt }
-                .thenBy { it.name.lowercase(Locale.ROOT) }
-                .thenBy { it.id }
-        CredentialSortOption.UPDATED_DESC ->
-            compareByDescending<Credential> { it.updatedAt }
-                .thenBy { it.name.lowercase(Locale.ROOT) }
-                .thenBy { it.id }
-    }
-
-fun extractAvailableCredentialTypes(credentials: List<Credential>): List<String> {
-    val present = credentials.map { it.type }.toSet()
-    val ordered = CREDENTIAL_TYPE_ORDER.filter { it in present }
-    val extras = (present - CREDENTIAL_TYPE_ORDER.toSet()).sorted()
-    return ordered + extras
-}
+fun extractAvailableCredentialTypes(credentials: List<Credential>): List<String> =
+    dev.zophop.core.ui.credentials.extractAvailableCredentialTypes(credentials)
 
 fun formatCompactCredentialTypeLabel(type: String): String =
-    when (type.uppercase(Locale.ROOT)) {
-        CredentialType.BEARER_TOKEN -> "Bearer"
-        CredentialType.BASIC_AUTH -> "Basic Auth"
-        CredentialType.HEADER_SET -> "Headers"
-        CredentialType.NTFY_AUTH -> "Ntfy"
-        CredentialType.GOTIFY_AUTH -> "Gotify"
-        CredentialType.P2P_PEER -> "P2P Peers"
-        CredentialType.MAPLIBRE_STYLE -> "MapLibre"
-        CredentialType.IMMICH_AUTH -> "Immich"
-        else ->
-            type
-                .replace('_', ' ')
-                .lowercase(Locale.ROOT)
-                .replaceFirstChar { it.titlecase(Locale.ROOT) }
-    }
+    dev.zophop.core.ui.credentials.formatCompactCredentialTypeLabel(type)
 
 @Suppress("LongParameterList")
 @Composable

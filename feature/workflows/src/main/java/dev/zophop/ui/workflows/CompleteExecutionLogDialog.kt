@@ -63,117 +63,31 @@ import dev.zophop.core.ui.formatFullDateTime
 import dev.zophop.core.ui.rememberUse24HourTime
 import dev.zophop.domain.engine.NodeExecutionStep
 import dev.zophop.domain.engine.NodeStepState
-import dev.zophop.domain.model.AppJson
-import kotlinx.serialization.json.Json
 
-private val PrettyLogJson =
-    Json {
-        prettyPrint = true
-        ignoreUnknownKeys = true
-        isLenient = true
-    }
-
-private val SECTION_HEADER_REGEX = Regex("^---\\s*(.+?)\\s*---$")
 private val KEY_VALUE_LINE_REGEX = Regex("^([A-Za-z0-9_ .\\-/]{1,40}):\\s+(.*)$")
 
-internal data class LogSection(
-    val title: String,
-    val content: String,
-    val isSummary: Boolean = false,
-)
+internal typealias LogSection = dev.zophop.core.ui.workflows.LogSection
+internal typealias StepSummaryStats = dev.zophop.core.ui.workflows.StepSummaryStats
 
-internal data class StepSummaryStats(
-    val total: Int,
-    val succeeded: Int,
-    val failed: Int,
-    val skipped: Int,
-    val active: Int,
-    val totalDurationMs: Long?,
-) {
-    fun formatCompactSummary(): String =
-        buildList {
-            add("$succeeded/$total passed")
-            if (failed > 0) add("$failed failed")
-            if (skipped > 0) add("$skipped skipped")
-            if (active > 0) add("$active active")
-        }.joinToString(" • ")
-}
-
-internal fun computeStepSummaryStats(steps: List<NodeExecutionStep>): StepSummaryStats {
-    var succeeded = 0
-    var failed = 0
-    var skipped = 0
-    var active = 0
-    var durationSum = 0L
-    var hasDuration = false
-
-    for (step in steps) {
-        when (step.state) {
-            NodeStepState.SUCCESS -> succeeded++
-            NodeStepState.FAILED -> failed++
-            NodeStepState.SKIPPED -> skipped++
-            NodeStepState.EXECUTING, NodeStepState.PENDING -> active++
-        }
-        step.durationMs?.let {
-            durationSum += it
-            hasDuration = true
-        }
-    }
-    return StepSummaryStats(
-        total = steps.size,
-        succeeded = succeeded,
-        failed = failed,
-        skipped = skipped,
-        active = active,
-        totalDurationMs = if (hasDuration && durationSum > 0L) durationSum else null,
+internal fun computeStepSummaryStats(steps: List<NodeExecutionStep>): StepSummaryStats =
+    dev.zophop.core.ui.workflows.computeStepSummaryStats(
+        steps.map { step ->
+            val outcome =
+                when (step.state) {
+                    NodeStepState.SUCCESS -> dev.zophop.core.ui.workflows.LogStepOutcome.SUCCESS
+                    NodeStepState.FAILED -> dev.zophop.core.ui.workflows.LogStepOutcome.FAILED
+                    NodeStepState.SKIPPED -> dev.zophop.core.ui.workflows.LogStepOutcome.SKIPPED
+                    NodeStepState.EXECUTING, NodeStepState.PENDING -> dev.zophop.core.ui.workflows.LogStepOutcome.ACTIVE
+                }
+            dev.zophop.core.ui.workflows.LogStepSummaryItem(outcome = outcome, durationMs = step.durationMs)
+        },
     )
-}
 
-internal fun parseStructuredLogSections(rawLog: String): List<LogSection> {
-    if (rawLog.isBlank()) return emptyList()
-    val sections = mutableListOf<LogSection>()
-    var currentTitle = "Summary"
-    var isSummary = true
-    val buffer = mutableListOf<String>()
+internal fun parseStructuredLogSections(rawLog: String): List<LogSection> =
+    dev.zophop.core.ui.workflows.parseStructuredLogSections(rawLog)
 
-    fun flush() {
-        val text = buffer.joinToString("\n").trim()
-        if (text.isNotEmpty()) {
-            sections.add(LogSection(title = currentTitle, content = text, isSummary = isSummary))
-        }
-        buffer.clear()
-    }
-
-    for (line in rawLog.lines()) {
-        val match = SECTION_HEADER_REGEX.matchEntire(line.trim())
-        if (match != null) {
-            flush()
-            currentTitle = match.groupValues[1].trim()
-            isSummary = false
-        } else {
-            buffer.add(line)
-        }
-    }
-    flush()
-    return sections
-}
-
-private fun isLikelyJsonText(trimmed: String): Boolean =
-    (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
-        (trimmed.startsWith("[") && trimmed.endsWith("]"))
-
-internal fun prettyPrintIfJson(raw: String): Pair<String, Boolean> {
-    val trimmed = raw.trim()
-    if (!isLikelyJsonText(trimmed)) {
-        return raw to false
-    }
-    return try {
-        val element = AppJson.parseToJsonElement(trimmed)
-        PrettyLogJson.encodeToString(element) to true
-    } catch (_: Exception) {
-        raw to false
-    }
-}
+internal fun prettyPrintIfJson(raw: String): Pair<String, Boolean> =
+    dev.zophop.core.ui.workflows.prettyPrintIfJson(raw)
 
 internal fun buildStepReportText(
     step: NodeExecutionStep,

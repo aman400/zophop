@@ -72,12 +72,10 @@ import dev.zophop.domain.engine.NodeStepState
 import dev.zophop.domain.engine.PreconditionResult
 import dev.zophop.domain.engine.markStepsAsCancelled
 import dev.zophop.domain.engine.plugin.ExternalPluginRegistry
-import dev.zophop.domain.model.AppJson
 import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.PreconditionType
 import dev.zophop.domain.model.Workflow
 import dev.zophop.domain.model.WorkflowConnection
-import dev.zophop.domain.model.WorkflowGraph
 import dev.zophop.domain.model.WorkflowNode
 import dev.zophop.ui.workflows.NodeConfigBottomSheet
 import dev.zophop.ui.workflows.WorkflowUiHelper
@@ -524,23 +522,14 @@ private fun computeMovedNodes(
     chainNodes: List<WorkflowNode>,
     index: Int,
     delta: Int,
-): Pair<List<WorkflowNode>, List<WorkflowConnection>>? {
-    val target = index + delta
-    if (target < 0 || target >= chainNodes.size) return null
-    return reorderChainNodesList(chainNodes, index, target)
-}
+): Pair<List<WorkflowNode>, List<WorkflowConnection>>? =
+    dev.zophop.core.ui.preconditions.computeMovedChainNodes(chainNodes, index, delta)
 
 private fun computeNodesAfterDeletion(
     chainNodes: List<WorkflowNode>,
     nodeToDelete: WorkflowNode,
-): Pair<List<WorkflowNode>, List<WorkflowConnection>> {
-    val newNodes = chainNodes.filterNot { it.id == nodeToDelete.id }
-    val newConns = mutableListOf<WorkflowConnection>()
-    for (i in 0 until newNodes.size - 1) {
-        newConns.add(WorkflowConnection(fromNodeId = newNodes[i].id, toNodeId = newNodes[i + 1].id))
-    }
-    return newNodes to newConns
-}
+): Pair<List<WorkflowNode>, List<WorkflowConnection>> =
+    dev.zophop.core.ui.preconditions.computeChainNodesAfterDeletion(chainNodes, nodeToDelete.id)
 
 @Suppress("LongParameterList")
 @Composable
@@ -980,7 +969,7 @@ private fun PreconditionDeleteStepDialog(
 private fun buildPipelineJson(
     chainNodes: List<WorkflowNode>,
     chainConnections: List<WorkflowConnection>,
-): String = AppJson.encodeToString(WorkflowGraph(nodes = chainNodes, connections = chainConnections))
+): String = dev.zophop.core.ui.preconditions.buildPreconditionPipelineJson(chainNodes, chainConnections)
 
 private fun hasPreconditionChanges(
     precondition: PreconditionEntity?,
@@ -994,28 +983,20 @@ private fun hasPreconditionChanges(
     retryStrategy: String,
     queueTimeoutMinutes: String,
     chainNodesCount: Int,
-): Boolean {
-    if (precondition == null) {
-        return name.isNotBlank() ||
-            icon.isNotBlank() ||
-            !isEnabled ||
-            onFailureAction != "FAIL_IMMEDIATELY" ||
-            maxRetries != "3" ||
-            retryIntervalSeconds != "30" ||
-            retryStrategy != "FIXED" ||
-            queueTimeoutMinutes != "10" ||
-            chainNodesCount > 0
-    }
-    return name != precondition.name ||
-        icon != precondition.icon ||
-        isEnabled != precondition.isEnabled ||
-        onFailureAction != precondition.onFailureAction ||
-        maxRetries != precondition.maxRetries.toString() ||
-        retryIntervalSeconds != precondition.retryIntervalSeconds.toString() ||
-        retryStrategy != precondition.retryStrategy ||
-        queueTimeoutMinutes != precondition.queueTimeoutMinutes.toString() ||
-        pipelineJson != precondition.pipelineJson
-}
+): Boolean =
+    dev.zophop.core.ui.preconditions.hasPreconditionChanges(
+        precondition = precondition,
+        name = name,
+        icon = icon,
+        isEnabled = isEnabled,
+        pipelineJson = pipelineJson,
+        onFailureAction = onFailureAction,
+        maxRetries = maxRetries,
+        retryIntervalSeconds = retryIntervalSeconds,
+        retryStrategy = retryStrategy,
+        queueTimeoutMinutes = queueTimeoutMinutes,
+        chainNodesCount = chainNodesCount,
+    )
 
 @Composable
 private fun PreconditionEditorBody(
@@ -1275,19 +1256,8 @@ private fun reorderChainNodesList(
     chainNodes: List<WorkflowNode>,
     fromIndex: Int,
     toIndex: Int,
-): Pair<List<WorkflowNode>, List<WorkflowConnection>> {
-    if (fromIndex !in chainNodes.indices || toIndex !in chainNodes.indices) {
-        return chainNodes to emptyList()
-    }
-    val list = chainNodes.toMutableList()
-    val item = list.removeAt(fromIndex)
-    list.add(toIndex, item)
-    val newConns =
-        (0 until list.size - 1).map { i ->
-            WorkflowConnection(fromNodeId = list[i].id, toNodeId = list[i + 1].id)
-        }
-    return list to newConns
-}
+): Pair<List<WorkflowNode>, List<WorkflowConnection>> =
+    dev.zophop.core.ui.preconditions.reorderChainNodesList(chainNodes, fromIndex, toIndex)
 
 @Composable
 private fun AddChainNodeDialogWrapper(

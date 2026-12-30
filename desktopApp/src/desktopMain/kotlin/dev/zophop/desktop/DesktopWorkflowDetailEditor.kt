@@ -732,14 +732,23 @@ internal fun InlineNodeConfigPane(
     }
     val fieldValues =
         remember(node.id) {
-            mutableStateMapOf<String, String>().apply {
-                manifest?.configSchema?.forEach { spec ->
-                    put(spec.key, parsed.optString(spec.key, ""))
+            val initialMap =
+                buildMap {
+                    manifest?.configSchema?.forEach { spec ->
+                        put(spec.key, parsed.optString(spec.key, ""))
+                    }
                 }
-            }
+            val hydrated =
+                if (manifest != null) {
+                    dev.zophop.core.ui.workflows.NodeConfigValidatorCommon.fillMissingDropdownDefaults(manifest, initialMap)
+                } else {
+                    initialMap
+                }
+            mutableStateMapOf<String, String>().apply { putAll(hydrated) }
         }
     val revealedSecrets = remember { mutableStateMapOf<String, Boolean>() }
     var rawJson by remember(node.id) { mutableStateOf(node.configJson.ifBlank { "{}" }) }
+    var validationError by remember(node.id) { mutableStateOf<String?>(null) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
@@ -770,6 +779,25 @@ internal fun InlineNodeConfigPane(
                 Button(
                     shape = RoundedCornerShape(10.dp),
                     onClick = {
+                        val candidateMap =
+                            if (!useRawJson && manifest != null && hasSchema) {
+                                fieldValues.toMap()
+                            } else {
+                                parseJsonObjectSafe(rawJson).entries.associate { (k, v) ->
+                                    k to v.toString().trim('"')
+                                }
+                            }
+                        val err =
+                            dev.zophop.core.ui.workflows.NodeConfigValidatorCommon.validateNodeConfig(
+                                nodeType = node.type,
+                                config = candidateMap,
+                                manifest = manifest,
+                            )
+                        if (err != null) {
+                            validationError = err
+                            return@Button
+                        }
+                        validationError = null
                         val nextJson =
                             if (!useRawJson && manifest != null && hasSchema) {
                                 buildJsonObject {
@@ -796,6 +824,20 @@ internal fun InlineNodeConfigPane(
                 ) {
                     Text("Apply Step")
                 }
+            }
+        }
+        validationError?.let { errorText ->
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                Text(
+                    text = errorText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

@@ -156,6 +156,7 @@ dependencies {
     implementation(project(":core:ui"))
     implementation(project(":feature:workflows"))
     implementation(project(":feature:preconditions"))
+    implementation(project(":feature:credentials"))
     implementation(project(":feature:backup"))
     implementation(project(":feature:location"))
     implementation(project(":feature:chat:domain"))

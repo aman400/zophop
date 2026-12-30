@@ -1,105 +1,13 @@
 package dev.zophop.ui.workflows.config
 
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.Stable
-import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.ui.Modifier
-import dev.zophop.domain.model.Credential
-import dev.zophop.plugin.api.ConfigFieldSpec
-import dev.zophop.plugin.api.NodePluginManifest
+typealias NodeConfigHost = dev.zophop.core.ui.workflows.NodeConfigHost
 
-/**
- * Scoped host state and callbacks provided once at the [NodeConfigBottomSheet] root.
- */
-@Immutable
-data class NodeConfigHost(
-    val configStateMap: Map<String, String> = emptyMap(),
-    val availableVariables: List<String> = emptyList(),
-    val selectedCredential: Credential? = null,
-    val isLockEnabled: Boolean = false,
-    val companionDevices: List<Pair<String, String>> = emptyList(),
-    val onFieldChange: (key: String, value: String) -> Unit = { _, _ -> },
-    val onOpenCurlImport: () -> Unit = {},
-    val onRequestPostNotifications: () -> Unit = {},
-)
+val LocalNodeConfigHost get() = dev.zophop.core.ui.workflows.LocalNodeConfigHost
 
-val LocalNodeConfigHost = compositionLocalOf { NodeConfigHost() }
+typealias NodeConfigFieldWidget = dev.zophop.core.ui.workflows.NodeConfigFieldWidget
+typealias NodeConfigFieldFactory = dev.zophop.core.ui.workflows.NodeConfigFieldFactory
+typealias NodeConfigFieldRegistry = dev.zophop.core.ui.workflows.NodeConfigFieldRegistry
 
-/**
- * Self-contained widget for rendering a single [ConfigFieldSpec] in node config.
- */
-@Stable
-interface NodeConfigFieldWidget {
-    val field: ConfigFieldSpec
-
-    @Composable
-    fun Content(
-        currentValue: String,
-        onValueChange: (String) -> Unit,
-        modifier: Modifier = Modifier,
-    )
-}
-
-fun interface NodeConfigFieldFactory {
-    fun create(field: ConfigFieldSpec): NodeConfigFieldWidget?
-}
-
-@Stable
-class NodeConfigFieldRegistry(
-    private val factories: List<NodeConfigFieldFactory>,
-    private val fallbackFactory: NodeConfigFieldFactory,
-) {
-    fun resolve(field: ConfigFieldSpec): NodeConfigFieldWidget {
-        for (factory in factories) {
-            factory.create(field)?.let { return it }
-        }
-        return fallbackFactory.create(field)
-            ?: error("Fallback NodeConfigFieldFactory returned null for field ${field.key}")
-    }
-}
-
-/**
- * Self-contained widget for a workflow node type's configuration UI.
- */
-@Stable
-interface NodeConfigWidget {
-    val nodeType: String
-    val supportsCurlImport: Boolean get() = false
-
-    @Composable
-    fun TopBanners(
-        hasResolvedManifest: Boolean,
-        pluginManifest: NodePluginManifest?,
-    ) = Unit
-
-    @Composable
-    fun Content(
-        pluginManifest: NodePluginManifest?,
-        modifier: Modifier = Modifier,
-    )
-}
-
-fun interface NodeConfigWidgetFactory {
-    fun create(
-        nodeType: String,
-        pluginManifest: NodePluginManifest?,
-    ): NodeConfigWidget?
-}
-
-@Stable
-class NodeConfigWidgetRegistry(
-    private val factories: List<NodeConfigWidgetFactory>,
-    private val fallbackFactory: NodeConfigWidgetFactory,
-) {
-    fun resolve(
-        nodeType: String,
-        pluginManifest: NodePluginManifest?,
-    ): NodeConfigWidget {
-        for (factory in factories) {
-            factory.create(nodeType, pluginManifest)?.let { return it }
-        }
-        return fallbackFactory.create(nodeType, pluginManifest)
-            ?: error("Fallback NodeConfigWidgetFactory returned null for nodeType $nodeType")
-    }
-}
+typealias NodeConfigWidget = dev.zophop.core.ui.workflows.NodeConfigWidget
+typealias NodeConfigWidgetFactory = dev.zophop.core.ui.workflows.NodeConfigWidgetFactory
+typealias NodeConfigWidgetRegistry = dev.zophop.core.ui.workflows.NodeConfigWidgetRegistry

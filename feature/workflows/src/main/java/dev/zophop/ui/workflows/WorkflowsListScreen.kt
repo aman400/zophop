@@ -94,7 +94,6 @@ import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
 import dev.zophop.domain.engine.plugin.ExternalPluginRegistry
 import dev.zophop.domain.engine.toNodeExecutionSteps
 import dev.zophop.domain.model.NodeType
-import dev.zophop.domain.model.Precondition
 import dev.zophop.domain.model.Workflow
 import dev.zophop.domain.model.WorkflowNode
 import dev.zophop.domain.model.generateShortWorkflowId
@@ -1707,24 +1706,12 @@ private fun QueuedMessageCard(
     }
 }
 
-private fun collectWorkflowNodeTypes(nodes: List<WorkflowNode>): Set<String> =
-    buildSet {
-        nodes.forEach { node ->
-            if (node.type.isNotBlank()) add(node.type)
-            node.preconditions.forEach { prec ->
-                if (prec is Precondition.ChainCheck) {
-                    addAll(collectWorkflowNodeTypes(prec.nodes))
-                }
-            }
-        }
-    }
-
 internal fun countMissingExternalPlugins(
     workflow: Workflow,
     availableExternalTypeIds: Set<String>?,
 ): Int {
     if (availableExternalTypeIds == null) return 0
-    return collectWorkflowNodeTypes(workflow.nodes).count { type ->
+    return dev.zophop.core.ui.workflows.countMissingWorkflowPlugins(workflow) { type ->
         ExternalPluginRegistry.isNodeTypeMissingExternalPlugin(type, availableExternalTypeIds)
     }
 }

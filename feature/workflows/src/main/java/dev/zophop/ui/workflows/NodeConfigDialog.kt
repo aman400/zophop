@@ -82,7 +82,6 @@ import dev.zophop.data.PreconditionEntity
 import dev.zophop.data.toDomain
 import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
 import dev.zophop.domain.model.Credential
-import dev.zophop.domain.model.CredentialType
 import dev.zophop.domain.model.WorkflowNode
 import dev.zophop.domain.model.optString
 import dev.zophop.domain.model.parseJsonObjectSafe
@@ -836,10 +835,10 @@ internal fun filterCredentialsForNode(
     credentials: List<Credential>,
     requiredCredentialType: String?,
 ): List<Credential> =
-    credentials.filter { cred ->
-        !cred.type.equals(CredentialType.P2P_IDENTITY, ignoreCase = true) &&
-            CredentialType.isCompatibleWith(cred.type, requiredCredentialType)
-    }
+    dev.zophop.core.ui.workflows.NodeConfigValidatorCommon.filterCredentialsForNode(
+        credentials = credentials,
+        requiredCredentialType = requiredCredentialType,
+    )
 
 private suspend fun findExternalPluginForNode(
     externalPluginRegistry: dev.zophop.domain.engine.plugin.ExternalPluginRegistry,
@@ -898,20 +897,11 @@ private fun hydrateMissingConfigDefaults(
 private fun fillMissingDropdownDefaults(
     manifest: dev.zophop.plugin.api.NodePluginManifest,
     currentMap: Map<String, String>,
-): Map<String, String> {
-    val updatedMap = currentMap.toMutableMap()
-    var changed = false
-    manifest.configSchema.forEach { field ->
-        if (field is dev.zophop.plugin.api.ConfigFieldSpec.DropdownField && field.options.isNotEmpty()) {
-            val current = updatedMap[field.key]?.trim().orEmpty()
-            if (current.isBlank()) {
-                updatedMap[field.key] = field.options.first().first
-                changed = true
-            }
-        }
-    }
-    return if (changed) updatedMap else currentMap
-}
+): Map<String, String> =
+    dev.zophop.core.ui.workflows.NodeConfigValidatorCommon.fillMissingDropdownDefaults(
+        manifest = manifest,
+        currentMap = currentMap,
+    )
 
 private fun findInitialAttachedVaultPrecIds(
     canShowGuard: Boolean,

@@ -65,6 +65,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.zophop.core.ui.credentials.CredentialSortOption
+import dev.zophop.core.ui.credentials.extractAvailableCredentialTypes
+import dev.zophop.core.ui.credentials.filterAndSortCredentials
 import dev.zophop.domain.engine.CredentialHealthChecker
 import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
 import dev.zophop.domain.model.Credential
@@ -100,15 +103,6 @@ internal val VISIBLE_CALL_CHAT_CREDENTIAL_TYPES =
         CredentialType.HEADER_SET,
     )
 
-internal enum class DesktopCredentialSortOption(
-    val label: String,
-) {
-    NAME_ASC("Name (A–Z)"),
-    NAME_DESC("Name (Z–A)"),
-    UPDATED_DESC("Recently Updated"),
-    TYPE("Type"),
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DesktopCredentialsPane(container: DesktopAppContainer) {
@@ -124,7 +118,7 @@ fun DesktopCredentialsPane(container: DesktopAppContainer) {
         }
     var searchQuery by remember { mutableStateOf("") }
     var selectedTypeFilter by remember { mutableStateOf<String?>(null) }
-    var sortOption by remember { mutableStateOf(DesktopCredentialSortOption.NAME_ASC) }
+    var sortOption by remember { mutableStateOf(CredentialSortOption.NAME_ASC) }
     var showSortMenu by remember { mutableStateOf(false) }
     var selectedCredentialId by remember { mutableStateOf<String?>(null) }
     var isCreatingNew by remember { mutableStateOf(false) }
@@ -162,28 +156,15 @@ fun DesktopCredentialsPane(container: DesktopAppContainer) {
             preconditions.filter { it.credentialId.isNotBlank() }.groupingBy { it.credentialId }.eachCount()
         }
 
-    val availableTypes = remember(credentials) { credentials.map { it.type }.distinct().sorted() }
+    val availableTypes = remember(credentials) { extractAvailableCredentialTypes(credentials) }
     val filteredCredentials =
         remember(credentials, searchQuery, selectedTypeFilter, sortOption) {
-            val q = searchQuery.trim()
-            val matched =
-                credentials.filter { cred ->
-                    val matchesType = selectedTypeFilter == null || cred.type == selectedTypeFilter
-                    val matchesQuery =
-                        q.isEmpty() ||
-                            cred.name.contains(q, ignoreCase = true) ||
-                            cred.type.contains(q, ignoreCase = true) ||
-                            cred.dataMap["username"].orEmpty().contains(q, ignoreCase = true) ||
-                            friendlyCredentialTypeLabel(cred.type).contains(q, ignoreCase = true)
-                    matchesType && matchesQuery
-                }
-            when (sortOption) {
-                DesktopCredentialSortOption.NAME_ASC -> matched.sortedBy { it.name.lowercase() }
-                DesktopCredentialSortOption.NAME_DESC -> matched.sortedByDescending { it.name.lowercase() }
-                DesktopCredentialSortOption.UPDATED_DESC -> matched.sortedByDescending { it.updatedAt }
-                DesktopCredentialSortOption.TYPE ->
-                    matched.sortedWith(compareBy({ friendlyCredentialTypeLabel(it.type) }, { it.name.lowercase() }))
-            }
+            filterAndSortCredentials(
+                credentials = credentials,
+                searchQuery = searchQuery,
+                typeFilter = selectedTypeFilter,
+                sortOption = sortOption,
+            )
         }
 
     LaunchedEffect(credentials, isCreatingNew) {
@@ -302,7 +283,7 @@ fun DesktopCredentialsPane(container: DesktopAppContainer) {
                                     expanded = showSortMenu,
                                     onDismissRequest = { showSortMenu = false },
                                 ) {
-                                    DesktopCredentialSortOption.entries.forEach { option ->
+                                    CredentialSortOption.entries.forEach { option ->
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
