@@ -378,8 +378,6 @@ fun SettingsScreen(
             backupBridge = viewModel.backupBridge,
             backupService = viewModel.backupService,
             availableCredentials = credentials,
-            defaultRelayUrl = uiState.p2pRelayUrl,
-            defaultRelayToken = uiState.p2pRelayToken,
             onOpenCredentials = {
                 showCloudBackupDialog = false
                 onOpenCredentials()

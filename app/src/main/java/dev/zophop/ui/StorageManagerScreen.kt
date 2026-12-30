@@ -101,11 +101,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.zophop.core.ui.storage.StorageEntryItem
+import dev.zophop.core.ui.storage.StorageFileFilter
+import dev.zophop.core.ui.storage.filterStorageEntries
 import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMediaStore
 import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatRepository
 import dev.zophop.data.ChatRichContentCodec
+import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatRichPayload
 import dev.zophop.ui.chats.ChatAttachmentHelper
 import dev.zophop.ui.chats.ChatPdfViewerDialog
@@ -124,21 +128,21 @@ import java.util.Locale
 
 internal data class StorageFileEntry(
     val mediaId: String,
-    val fileName: String,
+    override val fileName: String,
     val mimeType: String,
-    val messageType: String,
-    val isOutgoing: Boolean,
-    val isOrphaned: Boolean,
-    val chatTitle: String,
-    val sender: String,
-    val timestamp: Long,
-    val sizeBytes: Long,
+    override val messageType: String,
+    override val isOutgoing: Boolean,
+    override val isOrphaned: Boolean,
+    override val chatTitle: String,
+    override val sender: String,
+    override val timestamp: Long,
+    override val sizeBytes: Long,
     val formattedDate: String,
     val formattedSize: String,
     val thumbnailBase64: String = "",
     val localFilePath: String? = null,
     val isUpdateApk: Boolean = false,
-)
+) : StorageEntryItem
 
 internal data class StorageSnapshot(
     val stats: ChatMediaStore.MediaStorageStats = ChatMediaStore.MediaStorageStats(),
@@ -156,26 +160,7 @@ internal data class StorageSnapshot(
     val docBytes: Long get() = files.filter { it.messageType == ChatMessageType.FILE }.sumOf { it.sizeBytes }
 }
 
-private enum class StorageFileFilter(
-    val label: String
-) {
-    ALL("All"),
-    SENT("Sent"),
-    RECEIVED("Received"),
-    PHOTOS("Photos"),
-    VIDEOS("Videos"),
-    FILES("Files"),
-    AUDIO("Audio"),
-    ORPHANED("Orphaned"),
-}
-
-internal enum class StorageViewMode(
-    val label: String
-) {
-    LIST("List"),
-    GRID("Grid"),
-    GALLERY("Gallery"),
-}
+internal typealias StorageViewMode = dev.zophop.core.ui.storage.StorageViewMode
 
 internal suspend fun loadAndroidStorageSnapshot(
     context: Context,
@@ -771,30 +756,13 @@ private fun filterStorageFiles(
     selectedFilter: StorageFileFilter,
     searchQuery: String,
     sortByLargest: Boolean,
-): List<StorageFileEntry> {
-    val q = searchQuery.trim().lowercase(Locale.ROOT)
-    val base =
-        files.filter { entry ->
-            val matchesFilter =
-                when (selectedFilter) {
-                    StorageFileFilter.ALL -> true
-                    StorageFileFilter.SENT -> !entry.isOrphaned && entry.isOutgoing
-                    StorageFileFilter.RECEIVED -> !entry.isOrphaned && !entry.isOutgoing
-                    StorageFileFilter.PHOTOS -> entry.messageType == ChatMessageType.PHOTO
-                    StorageFileFilter.VIDEOS -> entry.messageType == ChatMessageType.VIDEO
-                    StorageFileFilter.FILES -> entry.messageType == ChatMessageType.FILE && !entry.isOrphaned
-                    StorageFileFilter.AUDIO -> entry.messageType == ChatMessageType.AUDIO
-                    StorageFileFilter.ORPHANED -> entry.isOrphaned
-                }
-            val matchesQuery =
-                q.isBlank() ||
-                    entry.fileName.lowercase(Locale.ROOT).contains(q) ||
-                    entry.chatTitle.lowercase(Locale.ROOT).contains(q) ||
-                    entry.sender.lowercase(Locale.ROOT).contains(q)
-            matchesFilter && matchesQuery
-        }
-    return if (sortByLargest) base.sortedByDescending { it.sizeBytes } else base.sortedByDescending { it.timestamp }
-}
+): List<StorageFileEntry> =
+    filterStorageEntries(
+        files = files,
+        selectedFilter = selectedFilter,
+        searchQuery = searchQuery,
+        sortByLargest = sortByLargest,
+    )
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1874,15 +1842,4 @@ private fun StorageStatRow(
     }
 }
 
-private fun formatByteSize(bytes: Long): String {
-    if (bytes <= 0L) return "0 B"
-    val kb = 1024.0
-    val mb = kb * 1024.0
-    val gb = mb * 1024.0
-    return when {
-        bytes >= gb -> String.format(Locale.US, "%.2f GB", bytes / gb)
-        bytes >= mb -> String.format(Locale.US, "%.1f MB", bytes / mb)
-        bytes >= kb -> String.format(Locale.US, "%.1f KB", bytes / kb)
-        else -> "$bytes B"
-    }
-}
+private fun formatByteSize(bytes: Long): String = ChatRichContentFormatter.formatByteSize(bytes)

@@ -7,6 +7,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import dev.zophop.core.ui.storage.StorageEntryItem
+import dev.zophop.core.ui.storage.StorageFileFilter
+import dev.zophop.core.ui.storage.StorageViewMode
 import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatRichContentCodec
@@ -27,17 +30,18 @@ import org.jetbrains.skia.Surface as SkiaSurface
 internal data class DesktopStorageFileEntry(
     val file: File,
     val mediaId: String,
-    val fileName: String,
-    val messageType: String,
-    val isOutgoing: Boolean,
-    val isOrphaned: Boolean,
-    val chatTitle: String,
-    val timestamp: Long,
-    val sizeBytes: Long,
+    override val fileName: String,
+    override val messageType: String,
+    override val isOutgoing: Boolean,
+    override val isOrphaned: Boolean,
+    override val chatTitle: String,
+    override val timestamp: Long,
+    override val sizeBytes: Long,
     val formattedDate: String = "",
     val formattedSize: String = "",
     val thumbnailBase64: String = "",
-)
+    override val sender: String = "",
+) : StorageEntryItem
 
 internal data class DesktopStorageSnapshot(
     val mediaBytes: Long = 0L,
@@ -58,26 +62,8 @@ internal data class DesktopStorageSnapshot(
     val totalUsedBytes: Long get() = mediaBytes + profileBytes + tempCacheBytes
 }
 
-internal enum class DesktopStorageFilter(
-    val label: String
-) {
-    ALL("All"),
-    SENT("Sent"),
-    RECEIVED("Received"),
-    PHOTOS("Photos"),
-    VIDEOS("Videos"),
-    FILES("Files"),
-    AUDIO("Audio"),
-    ORPHANED("Orphaned"),
-}
-
-internal enum class DesktopStorageViewMode(
-    val label: String
-) {
-    LIST("List"),
-    GRID("Grid"),
-    GALLERY("Gallery"),
-}
+internal typealias DesktopStorageFilter = StorageFileFilter
+internal typealias DesktopStorageViewMode = StorageViewMode
 
 internal fun desktopTempCacheDirs(container: DesktopAppContainer): List<File> =
     listOf(

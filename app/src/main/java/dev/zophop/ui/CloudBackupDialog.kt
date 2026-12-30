@@ -69,8 +69,6 @@ fun CloudBackupDialog(
     backupBridge: BackupBridge,
     backupService: BackupService,
     availableCredentials: List<Credential> = emptyList(),
-    @Suppress("UNUSED_PARAMETER") defaultRelayUrl: String = "",
-    @Suppress("UNUSED_PARAMETER") defaultRelayToken: String = "",
     onOpenCredentials: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {

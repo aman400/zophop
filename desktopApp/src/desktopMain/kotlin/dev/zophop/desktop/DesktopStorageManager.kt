@@ -87,6 +87,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.zophop.core.ui.storage.filterStorageEntries
 import dev.zophop.data.ChatMessageType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -137,27 +138,12 @@ internal fun DesktopStorageManagerDialog(
     val cur = snapshot
     val filtered =
         remember(cur, selectedFilter, searchQuery, sortByLargest) {
-            val q = searchQuery.trim().lowercase(Locale.ROOT)
-            val base =
-                cur?.files.orEmpty().filter { entry ->
-                    val matchesFilter =
-                        when (selectedFilter) {
-                            DesktopStorageFilter.ALL -> true
-                            DesktopStorageFilter.SENT -> !entry.isOrphaned && entry.isOutgoing
-                            DesktopStorageFilter.RECEIVED -> !entry.isOrphaned && !entry.isOutgoing
-                            DesktopStorageFilter.PHOTOS -> entry.messageType == ChatMessageType.PHOTO
-                            DesktopStorageFilter.VIDEOS -> entry.messageType == ChatMessageType.VIDEO
-                            DesktopStorageFilter.FILES -> entry.messageType == ChatMessageType.FILE && !entry.isOrphaned
-                            DesktopStorageFilter.AUDIO -> entry.messageType == ChatMessageType.AUDIO
-                            DesktopStorageFilter.ORPHANED -> entry.isOrphaned
-                        }
-                    val matchesQuery =
-                        q.isBlank() ||
-                            entry.fileName.lowercase(Locale.ROOT).contains(q) ||
-                            entry.chatTitle.lowercase(Locale.ROOT).contains(q)
-                    matchesFilter && matchesQuery
-                }
-            if (sortByLargest) base.sortedByDescending { it.sizeBytes } else base.sortedByDescending { it.timestamp }
+            filterStorageEntries(
+                files = cur?.files.orEmpty(),
+                selectedFilter = selectedFilter,
+                searchQuery = searchQuery,
+                sortByLargest = sortByLargest,
+            )
         }
 
     Dialog(
