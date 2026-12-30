@@ -409,9 +409,6 @@ class WebRtcCallMediaEngine
                     capturer.startCapture(width, height, fps)
 
                     sender.setTrack(sTrack, false)
-                    if (localSink != null) {
-                        runCatching { sTrack.addSink(localSink) }
-                    }
 
                     screenSurfaceTextureHelper = helper
                     screenVideoSource = sSource

@@ -958,7 +958,12 @@ private fun WhatsAppCallStage(
             }
 
             // Local PiP preview
-            if (callState.phase != CallPhase.ENDED && localVideoFrame != null && callState.isVideoCall && callState.isLocalVideoEnabled) {
+            if (callState.phase != CallPhase.ENDED &&
+                localVideoFrame != null &&
+                callState.isVideoCall &&
+                callState.isLocalVideoEnabled &&
+                !callState.isLocalScreenSharing
+            ) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     shadowElevation = 6.dp,

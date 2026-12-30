@@ -454,7 +454,7 @@ class DesktopCallMediaEngine(
                 },
             )
             runCatching { localVideoTrack?.removeSink(localSink) }
-            sTrack.addSink(localSink)
+            _localVideoFrame.value = null
             src.start()
             sender.replaceTrack(sTrack)
 

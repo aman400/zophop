@@ -740,7 +740,11 @@ internal fun VideoPrimaryLayer(
     localVideoContent: (@Composable (Modifier, Boolean) -> Unit)?,
     remoteVideoContent: (@Composable (Modifier, Boolean, () -> Unit) -> Unit)?,
 ) {
-    val canShowLocal = state.isLocalVideoEnabled && hasCameraPermission && localVideoContent != null
+    val canShowLocal =
+        !state.isLocalScreenSharing &&
+            state.isLocalVideoEnabled &&
+            hasCameraPermission &&
+            localVideoContent != null
     val canShowRemote = state.isRemoteVideoEnabled && remoteVideoContent != null
 
     when {
