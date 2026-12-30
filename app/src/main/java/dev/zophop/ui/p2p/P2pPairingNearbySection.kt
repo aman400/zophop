@@ -439,6 +439,7 @@ internal fun NearbyDiscoverySection(
                     items(
                         items = filteredPeers,
                         key = { it.peer.peerId },
+                        contentType = { "nearby_peer" },
                     ) { entry ->
                         val peer = entry.peer
                         NearbyPeerCard(

@@ -3,6 +3,8 @@ package dev.zophop.domain.engine
 object HttpHeaderUtils {
     private val HEADER_NAME_REGEX = Regex("^[!#\$%&'*+\\-.^_`|~0-9A-Za-z]+$")
     private val CONTROL_CHARS_REGEX = Regex("[\\r\\n\\u0000]")
+    private val COMMA_HEADER_DETECT_REGEX = Regex(",\\s*[a-zA-Z0-9_-]+:")
+    private val COMMA_HEADER_SPLIT_REGEX = Regex(",(?=\\s*[a-zA-Z0-9_-]+:)")
 
     fun sanitizeHeaderValue(value: String): String = CONTROL_CHARS_REGEX.replace(value, "").trim()
 
@@ -19,8 +21,8 @@ object HttpHeaderUtils {
         val lines =
             if (headersString.contains("\n")) {
                 headersString.split("\r\n", "\n")
-            } else if (headersString.contains(",") && Regex(",\\s*[a-zA-Z0-9_-]+:").containsMatchIn(headersString)) {
-                headersString.split(Regex(",(?=\\s*[a-zA-Z0-9_-]+:)"))
+            } else if (headersString.contains(",") && COMMA_HEADER_DETECT_REGEX.containsMatchIn(headersString)) {
+                headersString.split(COMMA_HEADER_SPLIT_REGEX)
             } else {
                 listOf(headersString)
             }

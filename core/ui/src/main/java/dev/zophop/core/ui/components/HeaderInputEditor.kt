@@ -132,6 +132,10 @@ fun getCredentialHeaderName(credential: Credential?): String? {
     return if (!credential.dataMap["token"].isNullOrBlank()) "Authorization" else null
 }
 
+private val COMMA_KV_DETECT_REGEX = Regex(",\\s*[a-zA-Z0-9_-]+[:=]")
+private val COMMA_KV_SPLIT_REGEX = Regex(",(?=\\s*[a-zA-Z0-9_-]+[:=])")
+private val KV_PAIR_SPLIT_REGEX = Regex("[:=]")
+
 private fun parseInputToKeyValueItems(inputString: String): List<KeyValueItem> {
     if (inputString.isBlank()) return listOf(KeyValueItem("", ""))
     val lines =
@@ -139,8 +143,8 @@ private fun parseInputToKeyValueItems(inputString: String): List<KeyValueItem> {
             inputString.split("\r\n", "\n")
         } else if (inputString.contains("&")) {
             inputString.split("&")
-        } else if (inputString.contains(",") && Regex(",\\s*[a-zA-Z0-9_-]+[:=]").containsMatchIn(inputString)) {
-            inputString.split(Regex(",(?=\\s*[a-zA-Z0-9_-]+[:=])"))
+        } else if (inputString.contains(",") && COMMA_KV_DETECT_REGEX.containsMatchIn(inputString)) {
+            inputString.split(COMMA_KV_SPLIT_REGEX)
         } else {
             listOf(inputString)
         }
@@ -150,7 +154,7 @@ private fun parseInputToKeyValueItems(inputString: String): List<KeyValueItem> {
             if (trimmed.isEmpty()) {
                 null
             } else {
-                val parts = trimmed.split(Regex("[:=]"), limit = 2)
+                val parts = trimmed.split(KV_PAIR_SPLIT_REGEX, limit = 2)
                 val key = parts.getOrNull(0)?.trim().orEmpty()
                 val value = parts.getOrNull(1)?.trim().orEmpty()
                 KeyValueItem(key, value, isLikelySecretHeader(key))

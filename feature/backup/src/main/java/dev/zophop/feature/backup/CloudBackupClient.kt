@@ -1,8 +1,9 @@
 package dev.zophop.feature.backup
 
+import dev.zophop.domain.model.AppJson
+import dev.zophop.plugin.api.SharedHttpClient
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -125,14 +126,14 @@ data class CloudUsageResponse(
  */
 class CloudBackupClient(
     private val httpClient: OkHttpClient =
-        OkHttpClient.Builder()
+        SharedHttpClient.newBuilder()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(2, TimeUnit.MINUTES)
             .writeTimeout(90, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build(),
 ) {
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val json get() = AppJson
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val octetStreamType = "application/octet-stream".toMediaType()
 

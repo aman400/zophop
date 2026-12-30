@@ -3,11 +3,12 @@ package dev.zophop.desktop
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import dev.zophop.domain.model.AppJson
+import dev.zophop.plugin.api.SharedHttpClient
 import dev.zophop.plugin.api.UrlSecurityValidator
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -17,14 +18,14 @@ import java.util.concurrent.TimeUnit
 
 class DesktopCloudBackupClient(
     private val http: OkHttpClient =
-        OkHttpClient.Builder()
+        SharedHttpClient.newBuilder()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(2, TimeUnit.MINUTES)
             .writeTimeout(5, TimeUnit.MINUTES)
             .build(),
     private val allowInsecurePrivateHttp: () -> Boolean = { false },
 ) {
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val json get() = AppJson
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val octetType = "application/octet-stream".toMediaType()
 

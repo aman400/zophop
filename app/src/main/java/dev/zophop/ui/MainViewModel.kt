@@ -177,6 +177,152 @@ data class MainUiState(
         get() = nodes.filter { it.isEnabled && it.serverUrl.isNotBlank() }
 }
 
+@androidx.compose.runtime.Immutable
+data class MainAppShellState(
+    val isEnabled: Boolean = false,
+    val timeFormat: String = AppTimeFormat.SYSTEM.id,
+    val lockCredentialsWithBiometric: Boolean = false,
+    val hasNotificationListenerPermission: Boolean = false,
+    val enableSmartChatActions: Boolean = true,
+    val enterToSend: Boolean = false,
+    val p2pChatRequireVpn: Boolean = false,
+    val p2pChatRequireHealthCheck: Boolean = false,
+    val p2pChatPreconditionIds: List<String> = emptyList(),
+    val p2pChatMaxAutoRetries: Int = 5,
+    val selectedWorkflowForLogs: Workflow? = null,
+    val selectedWorkflowLogsInitialTab: Int = 0,
+)
+
+internal fun MainUiState.toMainAppShellState(): MainAppShellState =
+    MainAppShellState(
+        isEnabled = isEnabled,
+        timeFormat = timeFormat,
+        lockCredentialsWithBiometric = lockCredentialsWithBiometric,
+        hasNotificationListenerPermission = hasNotificationListenerPermission,
+        enableSmartChatActions = enableSmartChatActions,
+        enterToSend = enterToSend,
+        p2pChatRequireVpn = p2pChatRequireVpn,
+        p2pChatRequireHealthCheck = p2pChatRequireHealthCheck,
+        p2pChatPreconditionIds = p2pChatPreconditionIds,
+        p2pChatMaxAutoRetries = p2pChatMaxAutoRetries,
+        selectedWorkflowForLogs = selectedWorkflowForLogs,
+        selectedWorkflowLogsInitialTab = selectedWorkflowLogsInitialTab,
+    )
+
+@androidx.compose.runtime.Immutable
+data class SettingsUiState(
+    val showWorkflowNotifications: Boolean = true,
+    val maxParallelExecutions: Int = 3,
+    val maxExecutionQueueSize: Int = 20,
+    val expiryMinutes: String = "10",
+    val themeMode: String = AppThemeMode.SYSTEM.id,
+    val themePalette: String = AppThemePalette.EMERALD_AMBER.id,
+    val timeFormat: String = AppTimeFormat.HOUR_12.id,
+    val lockCredentialsWithBiometric: Boolean = false,
+    val hasNotificationListenerPermission: Boolean = false,
+    val isBatteryOptimized: Boolean = false,
+    val p2pRelayUrl: String = "",
+    val p2pRelayToken: String = "",
+)
+
+internal fun MainUiState.toSettingsUiState(): SettingsUiState =
+    SettingsUiState(
+        showWorkflowNotifications = showWorkflowNotifications,
+        maxParallelExecutions = maxParallelExecutions,
+        maxExecutionQueueSize = maxExecutionQueueSize,
+        expiryMinutes = expiryMinutes,
+        themeMode = themeMode,
+        themePalette = themePalette,
+        timeFormat = timeFormat,
+        lockCredentialsWithBiometric = lockCredentialsWithBiometric,
+        hasNotificationListenerPermission = hasNotificationListenerPermission,
+        isBatteryOptimized = isBatteryOptimized,
+        p2pRelayUrl = p2pRelayUrl,
+        p2pRelayToken = p2pRelayToken,
+    )
+
+@androidx.compose.runtime.Immutable
+data class ChatSettingsUiState(
+    val enableSmartChatActions: Boolean = true,
+    val enableInChatSounds: Boolean = true,
+    val enterToSend: Boolean = false,
+    val p2pServerEnabled: Boolean = false,
+    val p2pListenPort: Int = P2pConstants.DEFAULT_PORT,
+    val p2pNetworkMode: String = P2pConstants.MODE_VPN_AND_LAN,
+    val p2pChatRequireVpn: Boolean = false,
+    val p2pChatRequireHealthCheck: Boolean = false,
+    val p2pChatPreconditionIds: List<String> = emptyList(),
+    val p2pChatMaxAutoRetries: Int = 5,
+    val p2pChatRetryIntervalSeconds: Int = 15,
+    val p2pChatQueueTimeoutMinutes: Int = 60,
+    val p2pRelayEnabled: Boolean = false,
+    val p2pRelayUrl: String = "",
+    val p2pRelayToken: String = "",
+    val p2pRelayCredentialId: String = "",
+    val lockCredentialsWithBiometric: Boolean = false,
+    val p2pLargeFileTransferMode: String = AppSettings.FILE_TRANSFER_MODE_P2P_FIRST,
+    val p2pBlobCredentialId: String = "",
+    val isBlobServerSupported: Boolean? = null,
+    val p2pCallIceEnabled: Boolean = false,
+    val p2pCallStunUrls: String = AppSettings.DEFAULT_P2P_CALL_STUN_URLS,
+    val p2pCallTurnUrl: String = "",
+    val p2pCallTurnUsername: String = "",
+    val p2pCallTurnPassword: String = "",
+    val p2pCallForceRelay: Boolean = false,
+    val p2pCallWakeNodeId: String = "",
+    val p2pCallTurnCredentialId: String = "",
+    val p2pCallVideoQuality: String = AppSettings.CALL_VIDEO_QUALITY_HD,
+    val p2pCallAudioQuality: String = AppSettings.CALL_AUDIO_QUALITY_STANDARD,
+    val immichCredentialId: String = "",
+    val immichAutoSaveImages: Boolean = false,
+    val immichAutoSaveVideos: Boolean = false,
+    val immichAutoSaveWifiOnly: Boolean = true,
+    val longTermLocationIdleMode: String = AppSettings.LONG_TERM_IDLE_ON_DEMAND,
+    val longTermLocationPeriodicMinutes: Int = 30,
+    val longTermLocationMinDistanceMeters: Int = 200,
+)
+
+internal fun MainUiState.toChatSettingsUiState(): ChatSettingsUiState =
+    ChatSettingsUiState(
+        enableSmartChatActions = enableSmartChatActions,
+        enableInChatSounds = enableInChatSounds,
+        enterToSend = enterToSend,
+        p2pServerEnabled = p2pServerEnabled,
+        p2pListenPort = p2pListenPort,
+        p2pNetworkMode = p2pNetworkMode,
+        p2pChatRequireVpn = p2pChatRequireVpn,
+        p2pChatRequireHealthCheck = p2pChatRequireHealthCheck,
+        p2pChatPreconditionIds = p2pChatPreconditionIds,
+        p2pChatMaxAutoRetries = p2pChatMaxAutoRetries,
+        p2pChatRetryIntervalSeconds = p2pChatRetryIntervalSeconds,
+        p2pChatQueueTimeoutMinutes = p2pChatQueueTimeoutMinutes,
+        p2pRelayEnabled = p2pRelayEnabled,
+        p2pRelayUrl = p2pRelayUrl,
+        p2pRelayToken = p2pRelayToken,
+        p2pRelayCredentialId = p2pRelayCredentialId,
+        lockCredentialsWithBiometric = lockCredentialsWithBiometric,
+        p2pLargeFileTransferMode = p2pLargeFileTransferMode,
+        p2pBlobCredentialId = p2pBlobCredentialId,
+        isBlobServerSupported = isBlobServerSupported,
+        p2pCallIceEnabled = p2pCallIceEnabled,
+        p2pCallStunUrls = p2pCallStunUrls,
+        p2pCallTurnUrl = p2pCallTurnUrl,
+        p2pCallTurnUsername = p2pCallTurnUsername,
+        p2pCallTurnPassword = p2pCallTurnPassword,
+        p2pCallForceRelay = p2pCallForceRelay,
+        p2pCallWakeNodeId = p2pCallWakeNodeId,
+        p2pCallTurnCredentialId = p2pCallTurnCredentialId,
+        p2pCallVideoQuality = p2pCallVideoQuality,
+        p2pCallAudioQuality = p2pCallAudioQuality,
+        immichCredentialId = immichCredentialId,
+        immichAutoSaveImages = immichAutoSaveImages,
+        immichAutoSaveVideos = immichAutoSaveVideos,
+        immichAutoSaveWifiOnly = immichAutoSaveWifiOnly,
+        longTermLocationIdleMode = longTermLocationIdleMode,
+        longTermLocationPeriodicMinutes = longTermLocationPeriodicMinutes,
+        longTermLocationMinDistanceMeters = longTermLocationMinDistanceMeters,
+    )
+
 data class IncomingShareContent(
     val uris: List<android.net.Uri> = emptyList(),
     val text: String = "",
@@ -310,6 +456,36 @@ class MainViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+
+    val mainAppShellState: StateFlow<MainAppShellState> =
+        _uiState
+            .map { it.toMainAppShellState() }
+            .distinctUntilChanged()
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5_000L),
+                initialValue = _uiState.value.toMainAppShellState(),
+            )
+
+    val settingsUiState: StateFlow<SettingsUiState> =
+        _uiState
+            .map { it.toSettingsUiState() }
+            .distinctUntilChanged()
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5_000L),
+                initialValue = _uiState.value.toSettingsUiState(),
+            )
+
+    val chatSettingsUiState: StateFlow<ChatSettingsUiState> =
+        _uiState
+            .map { it.toChatSettingsUiState() }
+            .distinctUntilChanged()
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5_000L),
+                initialValue = _uiState.value.toChatSettingsUiState(),
+            )
 
     private val _activeExecutionState = MutableStateFlow<ActiveExecutionState?>(null)
     val activeExecutionState: StateFlow<ActiveExecutionState?> = _activeExecutionState.asStateFlow()

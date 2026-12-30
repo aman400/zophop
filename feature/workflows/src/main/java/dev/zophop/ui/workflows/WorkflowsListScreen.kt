@@ -252,6 +252,55 @@ fun WorkflowsListScreen(
                 )
             }
 
+            val cardHost =
+                remember(onToggleWorkflow, onRunManualWorkflow, onEditWorkflow, onViewLogs, onViewQueue) {
+                    object : WorkflowCardHost {
+                        override fun onToggle(workflowId: String, enabled: Boolean) {
+                            onToggleWorkflow?.invoke(workflowId, enabled)
+                        }
+
+                        override fun onRunManual(workflow: Workflow) {
+                            onRunManualWorkflow?.invoke(workflow)
+                        }
+
+                        override fun onEdit(workflow: Workflow) = onEditWorkflow(workflow)
+
+                        override fun onViewLogs(workflow: Workflow) {
+                            if (onViewLogs != null) {
+                                onViewLogs(workflow)
+                            } else {
+                                selectedWorkflowLogsInitialTab = 0
+                                selectedWorkflowForLogs = workflow
+                            }
+                        }
+
+                        override fun onViewQueue(workflow: Workflow) {
+                            if (onViewQueue != null) {
+                                onViewQueue(workflow)
+                            } else if (onViewLogs != null) {
+                                onViewLogs(workflow)
+                            } else {
+                                selectedWorkflowLogsInitialTab = 1
+                                selectedWorkflowForLogs = workflow
+                            }
+                        }
+
+                        override fun onDelete(workflow: Workflow) {
+                            pendingDeleteWorkflow = workflow
+                        }
+                    }
+                }
+            val cardWidgets =
+                remember(filteredWorkflows, queuedWorkflowIds, availableExternalTypeIds) {
+                    filteredWorkflows.map { workflow ->
+                        WorkflowCardWidget(
+                            workflow = workflow,
+                            isQueued = workflow.id in queuedWorkflowIds,
+                            missingPluginCount = countMissingExternalPlugins(workflow, availableExternalTypeIds),
+                        )
+                    }
+                }
+
             LazyColumn(
                 modifier =
                     Modifier
@@ -311,42 +360,12 @@ fun WorkflowsListScreen(
                         WorkflowFilteredEmptyCard(onResetFilters = resetAllControls)
                     }
                 } else {
-                    items(filteredWorkflows, key = { it.id }) { workflow ->
-                        val missingPluginCount =
-                            remember(workflow, availableExternalTypeIds) {
-                                countMissingExternalPlugins(workflow, availableExternalTypeIds)
-                            }
-                        WorkflowCardItem(
-                            workflow = workflow,
-                            isQueued = workflow.id in queuedWorkflowIds,
-                            missingPluginCount = missingPluginCount,
-                            onToggle = { enabled ->
-                                onToggleWorkflow?.invoke(workflow.id, enabled)
-                            },
-                            onRunManual = {
-                                onRunManualWorkflow?.invoke(workflow)
-                            },
-                            onEdit = { onEditWorkflow(workflow) },
-                            onViewLogs = {
-                                if (onViewLogs != null) {
-                                    onViewLogs(workflow)
-                                } else {
-                                    selectedWorkflowLogsInitialTab = 0
-                                    selectedWorkflowForLogs = workflow
-                                }
-                            },
-                            onViewQueue = {
-                                if (onViewQueue != null) {
-                                    onViewQueue(workflow)
-                                } else if (onViewLogs != null) {
-                                    onViewLogs(workflow)
-                                } else {
-                                    selectedWorkflowLogsInitialTab = 1
-                                    selectedWorkflowForLogs = workflow
-                                }
-                            },
-                            onDelete = { pendingDeleteWorkflow = workflow },
-                        )
+                    items(
+                        items = cardWidgets,
+                        key = { it.key },
+                        contentType = { it.contentType },
+                    ) { widget ->
+                        widget.Content(cardHost)
                     }
                 }
             }

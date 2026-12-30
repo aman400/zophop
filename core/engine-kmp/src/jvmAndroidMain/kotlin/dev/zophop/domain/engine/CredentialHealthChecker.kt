@@ -270,6 +270,9 @@ object CredentialHealthChecker {
         }
     }
 
+    private val WSS_SCHEME_REGEX = Regex("^wss://", RegexOption.IGNORE_CASE)
+    private val WS_SCHEME_REGEX = Regex("^ws://", RegexOption.IGNORE_CASE)
+
     private fun checkRelay(
         dataMap: Map<String, String>,
         httpClient: OkHttpClient,
@@ -279,8 +282,8 @@ object CredentialHealthChecker {
         val httpUrl =
             rawUrl
                 .trim()
-                .replaceFirst(Regex("^wss://", RegexOption.IGNORE_CASE), "https://")
-                .replaceFirst(Regex("^ws://", RegexOption.IGNORE_CASE), "http://")
+                .replaceFirst(WSS_SCHEME_REGEX, "https://")
+                .replaceFirst(WS_SCHEME_REGEX, "http://")
         val parsed = runCatching { URI(httpUrl) }.getOrNull() ?: error("Invalid relay URL")
         val scheme = parsed.scheme?.lowercase(Locale.ROOT) ?: error("Invalid relay URL")
         if (scheme != "http" && scheme != "https") error("Relay URL must use wss:// or https://")

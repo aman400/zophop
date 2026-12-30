@@ -7,11 +7,9 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.zophop.data.AppSettings
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
-import dev.zophop.data.ChatReactionEntity
 import dev.zophop.data.ChatRepository
 import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichContentFormatter
-import dev.zophop.data.ChatRichLimits
 import dev.zophop.data.CredentialRepository
 import dev.zophop.data.DecodedChatWire
 import dev.zophop.data.PeerProfileImageStore
@@ -32,6 +30,7 @@ import dev.zophop.p2p.handlers.P2pInboundHost
 import dev.zophop.p2p.handlers.P2pInboundRouter
 import dev.zophop.p2p.handlers.P2pInboundWorkflowDispatcher
 import dev.zophop.p2p.handlers.P2pPairingCoordinator
+import dev.zophop.p2p.handlers.P2pPullSyncCoordinator
 import dev.zophop.p2p.handlers.P2pWireSyncCoordinator
 import dev.zophop.plugin.p2p.ActivePairingValidationResult
 import dev.zophop.plugin.p2p.DiscoveredMdnsPeer
@@ -57,6 +56,10 @@ import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.plugin.p2p.P2pPingPacketResult
 import dev.zophop.plugin.p2p.P2pProfileSyncPayload
 import dev.zophop.plugin.p2p.P2pRelayClient
+import dev.zophop.plugin.p2p.P2pServerCompanionMediaHandler
+import dev.zophop.plugin.p2p.P2pServerMessageHandler
+import dev.zophop.plugin.p2p.P2pServerPairingHandler
+import dev.zophop.plugin.p2p.P2pServerPullSyncHandler
 import dev.zophop.plugin.p2p.P2pTlsServer
 import dev.zophop.service.SmsForwarderService
 import dev.zophop.worker.blob.P2pMediaTransferEngine
@@ -78,7 +81,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.IOException
-import java.nio.charset.StandardCharsets
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -171,7 +175,6 @@ class P2pServiceManager
         @Volatile
         private var lastExpiredPairingToken: String? = null
         private val failedPinAttempts = AtomicInteger(0)
-        private val inFlightPullPeers = ConcurrentHashMap.newKeySet<String>()
         private val lastPeerOpportunisticSyncMs = ConcurrentHashMap<String, Long>()
         private val lastPeerHelloMs = ConcurrentHashMap<String, Long>()
 
@@ -415,118 +418,163 @@ class P2pServiceManager
             }
         }
 
+        private val pullSyncCoordinator: P2pPullSyncCoordinator by lazy {
+            P2pPullSyncCoordinator(
+                appContext = appContext,
+                credentialRepository = credentialRepository,
+                settingsRepository = settingsRepository,
+                chatRepositoryProvider = { chatRepository },
+                p2pClient = p2pClient,
+                nowMs = { currentTimeMsProvider() },
+                resolveTrustedMdnsEndpoints = ::resolveTrustedMdnsEndpoints,
+                resolveEffectiveRequireVpn = ::resolveEffectiveRequireVpn,
+                isDeliveryPolicySatisfied = { peer, settings, preconditionIdsJson, isVpnTransport ->
+                    val msgPolicy = resolveEffectivePolicy(peer, settings, preconditionIdsJson)
+                    val vpnAllowed = !msgPolicy.requireVpn || isVpnTransport
+                    vpnAllowed && (msgPolicy.preconditionIds.isEmpty() || evaluateAttachedVaultPreconditions(msgPolicy) is PreconditionResult.Passed)
+                },
+                isVpnAllowedForControlSync = { peer, settings, isVpnTransport ->
+                    val policy = resolveEffectivePolicy(peer, settings)
+                    !policy.requireVpn || isVpnTransport
+                },
+                buildProfileSyncPayload = ::buildProfileSyncPayload,
+                onInboundMessage = ::handleInboundMessage,
+            )
+        }
+
         private val tlsServer =
             P2pTlsServer(
                 credentialRepository = credentialRepository,
-                onMessageReceived = { inbound -> handleInboundMessage(inbound) },
-                pairingValidator = { token -> validatePairingToken(token) },
-                onPeerPaired = { peer ->
-                    serviceScope.launch {
-                        enableListenerAfterPairing()
-                        _pairingEvents.emit(peer)
-                        syncLocalProfileToPeer(peer)
-                    }
-                },
+                messageHandler =
+                    object : P2pServerMessageHandler {
+                        override suspend fun onMessageReceived(message: P2pInboundMessage): Int =
+                            handleInboundMessage(message)
+
+                        override suspend fun onReceiptReceived(
+                            senderPeerId: String,
+                            messageIds: List<String>,
+                            status: String,
+                        ): Int =
+                            if (status.equals("READ", ignoreCase = true)) {
+                                chatRepository?.markMessagesAsReadReceipt(messageIds) ?: 0
+                            } else {
+                                0
+                            }
+
+                        override fun onPeerAuthenticatedRequest(peerId: String) {
+                            triggerOpportunisticPeerSync(peerId)
+                        }
+
+                        override suspend fun hasActiveLiveLocationForPeer(peerId: String): Boolean =
+                            hasActiveLiveLocationPeerCheck?.invoke(peerId) ?: false
+                    },
+                pairingHandler =
+                    object : P2pServerPairingHandler {
+                        override fun validatePairingToken(pairingToken: String): ActivePairingValidationResult =
+                            this@P2pServiceManager.validatePairingToken(pairingToken)
+
+                        override suspend fun onPeerPaired(peer: P2pPeerConfig) {
+                            serviceScope.launch {
+                                enableListenerAfterPairing()
+                                _pairingEvents.emit(peer)
+                                syncLocalProfileToPeer(peer)
+                            }
+                        }
+
+                        override suspend fun onPairProfileImageSave(
+                            peerId: String,
+                            avatarBase64: String,
+                            coverBase64: String,
+                        ): Pair<String, String> {
+                            val avatarPath =
+                                if (avatarBase64.isNotBlank()) {
+                                    profileSyncHelper.resolveInboundProfileImagePath(
+                                        peerId = peerId,
+                                        existingPath = "",
+                                        encodedBase64 = avatarBase64,
+                                        maxBytes = PeerProfileImageStore.MAX_REMOTE_AVATAR_BYTES,
+                                        isCover = false,
+                                    )
+                                } else {
+                                    ""
+                                }
+                            val coverPath =
+                                if (coverBase64.isNotBlank()) {
+                                    profileSyncHelper.resolveInboundProfileImagePath(
+                                        peerId = peerId,
+                                        existingPath = "",
+                                        encodedBase64 = coverBase64,
+                                        maxBytes = PeerProfileImageStore.MAX_REMOTE_COVER_BYTES,
+                                        isCover = true,
+                                    )
+                                } else {
+                                    ""
+                                }
+                            return avatarPath to coverPath
+                        }
+
+                        override suspend fun onBuildLocalPairProfile(identity: P2pIdentity): P2pProfileSyncPayload? =
+                            buildProfileSyncPayload(identity)
+
+                        override suspend fun onCompanionPairRequest(
+                            req: P2pPairRequest,
+                            finalSharedSecret: String,
+                            normalizedPin: String,
+                            primaryEndpoint: String,
+                            fallbackEndpoint: String,
+                            pairingToken: String,
+                        ): P2pPairResponse? =
+                            companionPairRequestHandler?.invoke(req, finalSharedSecret, normalizedPin, pairingToken)
+                    },
+                pullSyncHandler =
+                    object : P2pServerPullSyncHandler {
+                        override suspend fun onCountPendingForPeer(
+                            peerId: String,
+                            isVpnTransport: Boolean,
+                        ): Int = countDeliverablePendingForPeer(peerId, isVpnTransport)
+
+                        override suspend fun onPullPendingForPeer(
+                            peerId: String,
+                            limit: Int,
+                            isVpnTransport: Boolean,
+                        ): List<P2pEnvelope> = buildPullEnvelopesForPeer(peerId, limit, isVpnTransport)
+
+                        override suspend fun onPullAckFromPeer(
+                            peerId: String,
+                            messageIds: List<String>,
+                        ): Int = pullSyncCoordinator.handlePullAckFromPeer(peerId, messageIds)
+
+                        override suspend fun onPullProfileForPeer(
+                            peerId: String,
+                            isVpnTransport: Boolean,
+                        ): P2pEnvelope? = pullSyncCoordinator.buildForcedProfileEnvelopeForPeer(peerId, isVpnTransport)
+                    },
+                companionMediaHandler =
+                    object : P2pServerCompanionMediaHandler {
+                        override val isUploadSupported: Boolean
+                            get() = companionMediaUploadHandler != null
+                        override val isDownloadSupported: Boolean
+                            get() = companionMediaDownloadHandler != null
+
+                        override suspend fun onMediaUpload(
+                            peerId: String,
+                            mediaId: String,
+                            fileName: String,
+                            input: InputStream,
+                        ): Boolean = companionMediaUploadHandler?.invoke(peerId, mediaId, fileName, input) ?: false
+
+                        override suspend fun checkMediaDownload(
+                            peerId: String,
+                            mediaId: String,
+                        ): Int = companionMediaDownloadCheckHandler?.invoke(peerId, mediaId) ?: 200
+
+                        override suspend fun onMediaDownload(
+                            peerId: String,
+                            mediaId: String,
+                            output: OutputStream,
+                        ): Boolean = companionMediaDownloadHandler?.invoke(peerId, mediaId, output) ?: false
+                    },
                 allowLoopback = false,
-                onReceiptReceived = { _, messageIds, status ->
-                    if (status.equals("READ", ignoreCase = true)) {
-                        chatRepository?.markMessagesAsReadReceipt(messageIds) ?: 0
-                    } else {
-                        0
-                    }
-                },
-                onCountPendingForPeer = { peerId, isVpnTransport ->
-                    countDeliverablePendingForPeer(peerId, isVpnTransport)
-                },
-                onPullPendingForPeer = { peerId, limit, isVpnTransport ->
-                    buildPullEnvelopesForPeer(peerId, limit, isVpnTransport)
-                },
-                onPullAckFromPeer = { peerId, messageIds ->
-                    val deliveredCount = chatRepository?.markPeerMessagesDelivered(peerId, messageIds) ?: 0
-                    val syncedReactions = chatRepository?.markReactionsSyncedByEventIds(peerId, messageIds) ?: 0
-                    val deleteTargetIds =
-                        messageIds
-                            .filter { it.startsWith(ChatRichLimits.DELETE_EVENT_ID_PREFIX) }
-                            .map { it.removePrefix(ChatRichLimits.DELETE_EVENT_ID_PREFIX) }
-                    val syncedDeletes =
-                        if (deleteTargetIds.isNotEmpty()) {
-                            chatRepository?.markDeletesSynced(deleteTargetIds) ?: 0
-                        } else {
-                            0
-                        }
-                    val editTargetIds =
-                        messageIds
-                            .filter { it.startsWith(ChatRichLimits.EDIT_EVENT_ID_PREFIX) }
-                            .map { it.removePrefix(ChatRichLimits.EDIT_EVENT_ID_PREFIX).substringBeforeLast('_') }
-                            .filter { it.isNotBlank() }
-                    val syncedEdits =
-                        if (editTargetIds.isNotEmpty()) {
-                            chatRepository?.markEditsSynced(editTargetIds) ?: 0
-                        } else {
-                            0
-                        }
-                    val profileAckCount =
-                        messageIds
-                            .filter { it.startsWith(P2pConstants.PROFILE_EVENT_ID_PREFIX) }
-                            .mapNotNull { it.removePrefix(P2pConstants.PROFILE_EVENT_ID_PREFIX).toLongOrNull() }
-                            .maxOrNull()
-                            ?.let { ts ->
-                                P2pIdentityStore.markPeerLocalProfileSynced(credentialRepository, peerId, ts)
-                                1
-                            } ?: 0
-                    deliveredCount + syncedReactions + syncedDeletes + syncedEdits + profileAckCount
-                },
-                onPeerAuthenticatedRequest = { peerId ->
-                    triggerOpportunisticPeerSync(peerId)
-                },
-                onPairProfileImageSave = { peerId, avatarB64, coverB64 ->
-                    val avatarPath =
-                        if (avatarB64.isNotBlank()) {
-                            profileSyncHelper.resolveInboundProfileImagePath(
-                                peerId = peerId,
-                                existingPath = "",
-                                encodedBase64 = avatarB64,
-                                maxBytes = PeerProfileImageStore.MAX_REMOTE_AVATAR_BYTES,
-                                isCover = false,
-                            )
-                        } else {
-                            ""
-                        }
-                    val coverPath =
-                        if (coverB64.isNotBlank()) {
-                            profileSyncHelper.resolveInboundProfileImagePath(
-                                peerId = peerId,
-                                existingPath = "",
-                                encodedBase64 = coverB64,
-                                maxBytes = PeerProfileImageStore.MAX_REMOTE_COVER_BYTES,
-                                isCover = true,
-                            )
-                        } else {
-                            ""
-                        }
-                    avatarPath to coverPath
-                },
-                onBuildLocalPairProfile = { identity ->
-                    buildProfileSyncPayload(identity)
-                },
-                onPullProfileForPeer = { peerId, isVpnTransport ->
-                    buildForcedProfileEnvelopeForPeer(peerId, isVpnTransport)
-                },
-                onHasActiveLiveLocationForPeer = { peerId ->
-                    hasActiveLiveLocationPeerCheck?.invoke(peerId) ?: false
-                },
-                onCompanionPairRequest = { req, finalSharedSecret, normalizedPin, _, _, pairingToken ->
-                    companionPairRequestHandler?.invoke(req, finalSharedSecret, normalizedPin, pairingToken)
-                },
-                onCompanionMediaUpload = { peerId, mediaId, fileName, input ->
-                    companionMediaUploadHandler?.invoke(peerId, mediaId, fileName, input) ?: false
-                },
-                onCompanionMediaDownload = { peerId, mediaId, output ->
-                    companionMediaDownloadHandler?.invoke(peerId, mediaId, output) ?: false
-                },
-                onCompanionMediaDownloadCheck = { peerId, mediaId ->
-                    companionMediaDownloadCheckHandler?.invoke(peerId, mediaId) ?: 200
-                },
             )
 
         fun markP2pExplicitlyDisabled(disabled: Boolean) {
@@ -1085,385 +1133,27 @@ class P2pServiceManager
         suspend fun pullAndProcessPendingMessages(
             peer: P2pPeerConfig,
             forceProfileSync: Boolean = false,
-        ): Int =
-            withContext(Dispatchers.IO) {
-                if (peer.peerId.isBlank() || !inFlightPullPeers.add(peer.peerId)) return@withContext 0
-                try {
-                    val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
-                    val extras = resolveTrustedMdnsEndpoints(peer)
-                    val requireVpn = resolveEffectiveRequireVpn(peer)
-                    var totalPulled = 0
-                    var page = 0
-                    var hasMore = true
-                    while (page < MAX_PULL_PAGES && hasMore) {
-                        page++
-                        val pullRes =
-                            p2pClient.pullPendingMessages(
-                                peer = peer,
-                                localIdentity = localIdentity,
-                                limit = DEFAULT_PULL_LIMIT,
-                                extraEndpoints = extras,
-                                requireVpn = requireVpn,
-                                includeProfile = forceProfileSync && page == 1,
-                            )
-                        val body = pullRes.getOrNull()
-                        if (body == null || body.envelopes.isEmpty()) {
-                            hasMore = false
-                        } else {
-                            val ackedIds = mutableListOf<String>()
-                            for (envelope in body.envelopes) {
-                                if (processPulledEnvelope(envelope, peer, localIdentity)) {
-                                    ackedIds += envelope.messageId
-                                    totalPulled++
-                                }
-                            }
-                            if (ackedIds.isNotEmpty()) {
-                                p2pClient.ackPulledMessages(
-                                    peer = peer,
-                                    localIdentity = localIdentity,
-                                    messageIds = ackedIds,
-                                    extraEndpoints = extras,
-                                    requireVpn = requireVpn,
-                                )
-                            }
-                            hasMore = body.hasMore
-                        }
-                    }
-                    totalPulled
-                } finally {
-                    inFlightPullPeers.remove(peer.peerId)
-                }
-            }
+        ): Int = pullSyncCoordinator.pullAndProcessPendingMessages(peer, forceProfileSync)
 
         @androidx.annotation.VisibleForTesting
         internal suspend fun processPulledEnvelope(
             envelope: P2pEnvelope,
             peer: P2pPeerConfig,
             localIdentity: P2pIdentity,
-        ): Boolean {
-            val targetMatches =
-                envelope.targetPeerId.isBlank() ||
-                    envelope.targetPeerId.equals(localIdentity.peerId, ignoreCase = true)
-            val validMetadata =
-                envelope.senderPeerId.equals(peer.peerId, ignoreCase = true) &&
-                    targetMatches &&
-                    envelope.messageId.isNotBlank() &&
-                    envelope.isEncrypted &&
-                    verifyPulledEnvelopeSignature(envelope, peer)
-            val plaintext =
-                if (validMetadata) {
-                    P2pCrypto.decryptE2eePayload(
-                        encrypted = envelope.encryptedBody,
-                        primarySecret = peer.sharedSecret,
-                        previousSecret = peer.previousSharedSecret,
-                    )
-                } else {
-                    null
-                } ?: return false
-
-            val allowLoopback = p2pClient.isLoopbackEndpointsAllowed()
-            val validVpn = envelope.senderVpnEndpoint.trim().trimEnd('/').takeIf { P2pNetworkUtils.isValidPeerEndpointUrl(it, allowLoopback) }.orEmpty()
-            val validLan = envelope.senderLanEndpoint.trim().trimEnd('/').takeIf { P2pNetworkUtils.isValidPeerEndpointUrl(it, allowLoopback) }.orEmpty()
-            val senderPrimary = validVpn.ifBlank { validLan }
-            val peerIp =
-                senderPrimary
-                    .substringAfter("://", "")
-                    .substringBefore(':')
-                    .ifBlank { peer.primaryEndpoint.substringAfter("://", "").substringBefore(':') }
-            val vpnIface =
-                when {
-                    validVpn.isNotBlank() -> "vpn"
-                    validLan.isNotBlank() -> "lan"
-                    else -> ""
-                }
-            val inbound =
-                P2pInboundMessage(
-                    messageId = envelope.messageId,
-                    peerId = peer.peerId,
-                    peerName = envelope.senderDeviceName.ifBlank { peer.deviceName.ifBlank { peer.name } },
-                    peerIp = peerIp,
-                    vpnInterface = vpnIface,
-                    topic = envelope.topic.ifBlank { P2pConstants.DIRECT_CHAT_TOPIC },
-                    body = plaintext,
-                    timestamp = sanitizeInboundTimestamp(envelope.timestamp),
-                    keyVersion = envelope.keyVersion,
-                    credentialId = peer.credentialId,
-                    viaWebSocket = false,
-                )
-            handleInboundMessage(inbound)
-            return true
-        }
-
-        private fun verifyPulledEnvelopeSignature(
-            envelope: P2pEnvelope,
-            peer: P2pPeerConfig,
-        ): Boolean {
-            if (envelope.signature.isBlank() || envelope.nonce.isBlank()) return false
-            val unsignedBytes = AppJson.encodeToString(envelope.copy(signature = "")).toByteArray(StandardCharsets.UTF_8)
-            val canonical =
-                P2pCrypto.buildCanonicalSignaturePayload(
-                    method = "POST",
-                    path = P2pConstants.PATH_PULL,
-                    peerId = envelope.senderPeerId,
-                    timestamp = envelope.timestamp,
-                    nonce = envelope.nonce,
-                    keyVersion = envelope.keyVersion,
-                    bodyBytes = unsignedBytes,
-                )
-            return P2pCrypto.verifyHmacWithRotation(
-                signature = envelope.signature,
-                canonicalPayload = canonical,
-                primarySecret = peer.sharedSecret,
-                previousSecret = peer.previousSharedSecret,
-            )
-        }
-
-        private fun sanitizeInboundTimestamp(
-            rawTimestamp: Long,
-            nowMs: Long = currentTimeMsProvider(),
-        ): Long =
-            when {
-                rawTimestamp <= 0L -> nowMs
-                rawTimestamp > nowMs + MAX_FUTURE_TIMESTAMP_SKEW_MS -> nowMs + MAX_FUTURE_TIMESTAMP_SKEW_MS
-                else -> rawTimestamp
-            }
+        ): Boolean = pullSyncCoordinator.processPulledEnvelope(envelope, peer, localIdentity)
 
         @androidx.annotation.VisibleForTesting
         internal suspend fun countDeliverablePendingForPeer(
             peerId: String,
             isVpnTransport: Boolean,
-        ): Int {
-            val repo = chatRepository
-            val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
-            val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId)
-            return if (peer == null || peer.sharedSecret.isBlank()) {
-                0
-            } else {
-                val canControlSync = canDeliverReactionForPeer(peer, isVpnTransport)
-                val pendingProfileCount =
-                    if (canControlSync && localIdentity.profileUpdatedAt > peer.syncedLocalProfileUpdatedAt) 1 else 0
-                if (repo == null) {
-                    pendingProfileCount
-                } else {
-                    val deliverableMsgs = filterDeliverableQueuedMessagesForPeer(peer, isVpnTransport).size
-                    val reactionCount = repo.getPendingOutgoingReactionsForPeer(peerId).size
-                    val deleteCount = repo.getPendingDeleteMessagesForPeer(peerId).size
-                    val editCount = repo.getPendingEditMessagesForPeer(peerId).size
-                    val deliverableReactions = if (reactionCount > 0 && canControlSync) reactionCount else 0
-                    val deliverableDeletes = if (deleteCount > 0 && canControlSync) deleteCount else 0
-                    val deliverableEdits = if (editCount > 0 && canControlSync) editCount else 0
-                    deliverableMsgs + deliverableReactions + deliverableDeletes + deliverableEdits + pendingProfileCount
-                }
-            }
-        }
-
-        private fun canDeliverReactionForPeer(
-            peer: P2pPeerConfig,
-            isVpnTransport: Boolean,
-        ): Boolean {
-            val settings = settingsRepository.getSettings()
-            val policy = resolveEffectivePolicy(peer, settings)
-            return !policy.requireVpn || isVpnTransport
-        }
+        ): Int = pullSyncCoordinator.countDeliverablePendingForPeer(peerId, isVpnTransport)
 
         @androidx.annotation.VisibleForTesting
         internal suspend fun buildPullEnvelopesForPeer(
             peerId: String,
             limit: Int,
             isVpnTransport: Boolean = false,
-        ): List<P2pEnvelope> {
-            val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId) ?: return emptyList()
-            if (peer.sharedSecret.isBlank()) return emptyList()
-            val safeLimit = limit.coerceIn(1, 100)
-            val queued = filterDeliverableQueuedMessagesForPeer(peer, isVpnTransport).take(safeLimit)
-            val repo = chatRepository
-            val canControlSync = canDeliverReactionForPeer(peer, isVpnTransport)
-            val controlLimit = (safeLimit - queued.size).coerceAtLeast(0)
-            val batch = loadPullControlBatch(repo, peerId, controlLimit, canControlSync)
-            val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
-            val totalItems = queued.size + batch.totalCount
-            val needsProfileSync =
-                canControlSync &&
-                    localIdentity.profileUpdatedAt > peer.syncedLocalProfileUpdatedAt &&
-                    totalItems < safeLimit
-            if (totalItems == 0 && !needsProfileSync) {
-                return emptyList()
-            }
-            val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(localIdentity.listenPort)
-            return buildList {
-                addAll(createQueuedMessageEnvelopes(queued, peer, localIdentity, localEndpoints))
-                addAll(createReactionEnvelopes(batch.reactions, peer, localIdentity, localEndpoints))
-                addAll(createDeleteEnvelopes(batch.deletes, peer, localIdentity, localEndpoints))
-                addAll(createEditEnvelopes(batch.edits, peer, localIdentity, localEndpoints))
-                if (needsProfileSync) {
-                    add(createProfileSyncEnvelope(peer, localIdentity, localEndpoints))
-                }
-            }
-        }
-
-        private data class PullControlBatch(
-            val reactions: List<ChatReactionEntity> = emptyList(),
-            val deletes: List<ChatMessageEntity> = emptyList(),
-            val edits: List<ChatMessageEntity> = emptyList(),
-        ) {
-            val totalCount: Int
-                get() = reactions.size + deletes.size + edits.size
-        }
-
-        private suspend fun loadPullControlBatch(
-            repo: ChatRepository?,
-            peerId: String,
-            limit: Int,
-            canControlSync: Boolean,
-        ): PullControlBatch {
-            if (repo == null || limit <= 0 || !canControlSync) {
-                return PullControlBatch()
-            }
-            val reactions = repo.getPendingOutgoingReactionsForPeer(peerId).take(limit)
-            val remainingAfterReactions = (limit - reactions.size).coerceAtLeast(0)
-            val deletes =
-                if (remainingAfterReactions > 0) {
-                    repo.getPendingDeleteMessagesForPeer(peerId).take(remainingAfterReactions)
-                } else {
-                    emptyList()
-                }
-            val remainingAfterDeletes = (remainingAfterReactions - deletes.size).coerceAtLeast(0)
-            val edits =
-                if (remainingAfterDeletes > 0) {
-                    repo.getPendingEditMessagesForPeer(peerId).take(remainingAfterDeletes)
-                } else {
-                    emptyList()
-                }
-            return PullControlBatch(reactions = reactions, deletes = deletes, edits = edits)
-        }
-
-        private fun createQueuedMessageEnvelopes(
-            queued: List<ChatMessageEntity>,
-            peer: P2pPeerConfig,
-            localIdentity: P2pIdentity,
-            localEndpoints: dev.zophop.plugin.p2p.LocalNetworkEndpoints,
-        ): List<P2pEnvelope> =
-            P2pEnvelopeFactory.createQueuedMessageEnvelopes(
-                appContext = appContext,
-                queued = queued,
-                peer = peer,
-                localIdentity = localIdentity,
-                localEndpoints = localEndpoints,
-                nowMs = currentTimeMsProvider,
-            )
-
-        private fun createReactionEnvelopes(
-            pendingReactions: List<ChatReactionEntity>,
-            peer: P2pPeerConfig,
-            localIdentity: P2pIdentity,
-            localEndpoints: dev.zophop.plugin.p2p.LocalNetworkEndpoints,
-        ): List<P2pEnvelope> =
-            P2pEnvelopeFactory.createReactionEnvelopes(
-                pendingReactions = pendingReactions,
-                peer = peer,
-                localIdentity = localIdentity,
-                localEndpoints = localEndpoints,
-                nowMs = currentTimeMsProvider,
-            )
-
-        private fun createDeleteEnvelopes(
-            pendingDeletes: List<ChatMessageEntity>,
-            peer: P2pPeerConfig,
-            localIdentity: P2pIdentity,
-            localEndpoints: dev.zophop.plugin.p2p.LocalNetworkEndpoints,
-        ): List<P2pEnvelope> =
-            P2pEnvelopeFactory.createDeleteEnvelopes(
-                pendingDeletes = pendingDeletes,
-                peer = peer,
-                localIdentity = localIdentity,
-                localEndpoints = localEndpoints,
-                nowMs = currentTimeMsProvider,
-            )
-
-        private fun createEditEnvelopes(
-            pendingEdits: List<ChatMessageEntity>,
-            peer: P2pPeerConfig,
-            localIdentity: P2pIdentity,
-            localEndpoints: dev.zophop.plugin.p2p.LocalNetworkEndpoints,
-        ): List<P2pEnvelope> =
-            P2pEnvelopeFactory.createEditEnvelopes(
-                pendingEdits = pendingEdits,
-                peer = peer,
-                localIdentity = localIdentity,
-                localEndpoints = localEndpoints,
-                nowMs = currentTimeMsProvider,
-            )
-
-        private fun createProfileSyncEnvelope(
-            peer: P2pPeerConfig,
-            localIdentity: P2pIdentity,
-            localEndpoints: dev.zophop.plugin.p2p.LocalNetworkEndpoints,
-        ): P2pEnvelope =
-            P2pEnvelopeFactory.createProfileSyncEnvelope(
-                peer = peer,
-                localIdentity = localIdentity,
-                localEndpoints = localEndpoints,
-                profilePayload = buildProfileSyncPayload(localIdentity),
-            )
-
-        private suspend fun buildForcedProfileEnvelopeForPeer(
-            peerId: String,
-            isVpnTransport: Boolean,
-        ): P2pEnvelope? {
-            val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId) ?: return null
-            if (peer.sharedSecret.isBlank()) return null
-            if (!canDeliverReactionForPeer(peer, isVpnTransport)) return null
-            val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
-            val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(localIdentity.listenPort)
-            val ts = localIdentity.profileUpdatedAt.takeIf { it > 0L } ?: currentTimeMsProvider()
-            val payload =
-                buildProfileSyncPayload(localIdentity).let {
-                    if (it.profileUpdatedAt > 0L) it else it.copy(profileUpdatedAt = ts)
-                }
-            return P2pClient.createSignedEncryptedEnvelope(
-                peer = peer,
-                localIdentity = localIdentity,
-                messageId = "${P2pConstants.PROFILE_EVENT_ID_PREFIX}$ts",
-                topic = P2pConstants.PROFILE_SYNC_TOPIC,
-                body = AppJson.encodeToString(payload),
-                messageTimestampMs = ts,
-                localVpnEndpoint = localEndpoints.vpnEndpoint,
-                localLanEndpoint = localEndpoints.lanEndpoint,
-            )
-        }
-
-        private suspend fun filterDeliverableQueuedMessagesForPeer(
-            peer: P2pPeerConfig,
-            isVpnTransport: Boolean,
-        ): List<ChatMessageEntity> {
-            val repo = chatRepository ?: return emptyList()
-            val queued = repo.getQueuedOutgoingMessagesForPeer(peer.peerId)
-            if (queued.isEmpty()) return emptyList()
-            val settings = settingsRepository.getSettings()
-            val policyCache = HashMap<EffectivePeerDeliveryPolicy, Boolean>()
-            return queued.filter { msg ->
-                val payloadObj = ChatRichContentCodec.parsePayload(msg.payloadJson)
-                val requiresStreamTransfer =
-                    payloadObj != null &&
-                        payloadObj.sizeBytes > ChatRichLimits.MAX_INLINE_TRANSFER_BYTES &&
-                        payloadObj.blobId.isBlank()
-                if (requiresStreamTransfer) {
-                    false
-                } else {
-                    val msgPolicy = resolveEffectivePolicy(peer, settings, msg.preconditionIdsJson)
-                    policyCache.getOrPut(msgPolicy) {
-                        val vpnAllowed = !msgPolicy.requireVpn || isVpnTransport
-                        if (!vpnAllowed) {
-                            false
-                        } else if (msgPolicy.preconditionIds.isEmpty()) {
-                            true
-                        } else {
-                            evaluateAttachedVaultPreconditions(msgPolicy) is PreconditionResult.Passed
-                        }
-                    }
-                }
-            }
-        }
+        ): List<P2pEnvelope> = pullSyncCoordinator.buildPullEnvelopesForPeer(peerId, limit, isVpnTransport)
 
         private fun triggerOpportunisticPeerSync(peerId: String) {
             if (peerId.isBlank()) return
@@ -1859,14 +1549,26 @@ class P2pServiceManager
                             localIdentity: P2pIdentity,
                             localEndpoints: LocalNetworkEndpoints,
                         ): List<P2pEnvelope> =
-                            createQueuedMessageEnvelopes(queued, peer, localIdentity, localEndpoints)
+                            P2pEnvelopeFactory.createQueuedMessageEnvelopes(
+                                appContext = appContext,
+                                queued = queued,
+                                peer = peer,
+                                localIdentity = localIdentity,
+                                localEndpoints = localEndpoints,
+                                nowMs = currentTimeMsProvider,
+                            )
 
                         override fun createProfileEnvelope(
                             peer: P2pPeerConfig,
                             localIdentity: P2pIdentity,
                             localEndpoints: LocalNetworkEndpoints,
                         ): P2pEnvelope =
-                            createProfileSyncEnvelope(peer, localIdentity, localEndpoints)
+                            P2pEnvelopeFactory.createProfileSyncEnvelope(
+                                peer = peer,
+                                localIdentity = localIdentity,
+                                localEndpoints = localEndpoints,
+                                profilePayload = buildProfileSyncPayload(localIdentity),
+                            )
 
                         override suspend fun syncReactions(
                             repo: ChatRepository,
@@ -2390,6 +2092,16 @@ class P2pServiceManager
             )
         }
 
+        private fun sanitizeInboundTimestamp(
+            rawTimestamp: Long,
+            nowMs: Long = currentTimeMsProvider(),
+        ): Long =
+            when {
+                rawTimestamp <= 0L -> nowMs
+                rawTimestamp > nowMs + MAX_FUTURE_TIMESTAMP_SKEW_MS -> nowMs + MAX_FUTURE_TIMESTAMP_SKEW_MS
+                else -> rawTimestamp
+            }
+
         private suspend fun handleInboundReaction(inbound: P2pInboundMessage, reaction: DecodedChatWire.Reaction) =
             wireSyncCoordinator.handleInboundReaction(inbound, reaction)
 
@@ -2466,8 +2178,6 @@ class P2pServiceManager
             private const val DEFAULT_PAIRING_TTL_MS = 180_000L
             private const val MAX_PIN_ATTEMPTS = 5
             private const val PIN_TOKEN_PREFIX = "pin:"
-            private const val MAX_PULL_PAGES = 10
-            private const val DEFAULT_PULL_LIMIT = 50
             private const val OPPORTUNISTIC_SYNC_DEBOUNCE_MS = 5_000L
             private const val HELLO_ANNOUNCE_COOLDOWN_MS = 15_000L
             private const val MAX_FUTURE_TIMESTAMP_SKEW_MS = 300_000L

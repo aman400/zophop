@@ -253,12 +253,11 @@ class BlobDownloadWorker
 
         private suspend fun resolveAuthToken(blobUrl: String): String? {
             val normalizedTarget = blobUrl.trimEnd('/')
-            return credentialRepository.getAllCredentials()
+            return credentialRepository
+                .getCredentialsByType(CredentialType.BLOB_AUTH)
                 .firstOrNull { cred ->
                     val serverUrl = cred.dataMap["serverUrl"].orEmpty().trim().trimEnd('/')
-                    cred.type == CredentialType.BLOB_AUTH &&
-                        serverUrl.isNotBlank() &&
-                        normalizedTarget.startsWith(serverUrl, ignoreCase = true)
+                    serverUrl.isNotBlank() && normalizedTarget.startsWith(serverUrl, ignoreCase = true)
                 }?.dataMap?.get("token")?.trim()?.takeIf { it.isNotBlank() }
         }
 

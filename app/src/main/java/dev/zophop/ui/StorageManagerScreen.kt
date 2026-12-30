@@ -14,7 +14,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -25,10 +24,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -126,7 +121,6 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import androidx.compose.foundation.lazy.grid.items as gridItems
 
 internal data class StorageFileEntry(
     val mediaId: String,
@@ -175,7 +169,7 @@ private enum class StorageFileFilter(
     ORPHANED("Orphaned"),
 }
 
-private enum class StorageViewMode(
+internal enum class StorageViewMode(
     val label: String
 ) {
     LIST("List"),
@@ -549,10 +543,38 @@ internal fun StorageManagerDialog(
                         onSelectFilter = { selectedFilter = it },
                     )
 
+                    val fileListHost =
+                        remember(context) {
+                            object : StorageItemHost {
+                                override fun onToggleSelect(mediaId: String) {
+                                    selectedMediaIds =
+                                        if (mediaId in selectedMediaIds) {
+                                            selectedMediaIds - mediaId
+                                        } else {
+                                            selectedMediaIds + mediaId
+                                        }
+                                }
+
+                                override fun onPreview(entry: StorageFileEntry) {
+                                    previewEntry = entry
+                                }
+
+                                override fun onOpen(entry: StorageFileEntry) {
+                                    openExternally(entry)
+                                }
+
+                                override fun onDelete(entry: StorageFileEntry) {
+                                    pendingDeleteIds = setOf(entry.mediaId)
+                                }
+                            }
+                        }
                     StorageManagerFilesCollection(
-                        viewMode = viewMode,
-                        filteredFiles = filteredFiles,
-                        selectedMediaIds = selectedMediaIds,
+                        state =
+                            StorageFileListState(
+                                viewMode = viewMode,
+                                filteredFiles = filteredFiles,
+                                selectedMediaIds = selectedMediaIds,
+                            ),
                         thumbnailCache = thumbnailCache,
                         overviewContent = {
                             StorageBreakdownHeader(
@@ -618,13 +640,7 @@ internal fun StorageManagerDialog(
                                 },
                             )
                         },
-                        onToggleSelect = { mediaId ->
-                            selectedMediaIds =
-                                if (mediaId in selectedMediaIds) selectedMediaIds - mediaId else selectedMediaIds + mediaId
-                        },
-                        onPreview = { previewEntry = it },
-                        onOpen = ::openExternally,
-                        onDelete = { pendingDeleteIds = setOf(it.mediaId) },
+                        host = fileListHost,
                     )
                 }
             }
@@ -672,108 +688,6 @@ internal fun StorageManagerDialog(
                     refresh()
                 }
             },
-        )
-    }
-}
-
-@Composable
-private fun StorageManagerFilesCollection(
-    viewMode: StorageViewMode,
-    filteredFiles: List<StorageFileEntry>,
-    selectedMediaIds: Set<String>,
-    thumbnailCache: LruCache<String, ImageBitmap>,
-    overviewContent: @Composable () -> Unit,
-    onToggleSelect: (String) -> Unit,
-    onPreview: (StorageFileEntry) -> Unit,
-    onOpen: (StorageFileEntry) -> Unit,
-    onDelete: (StorageFileEntry) -> Unit,
-) {
-    val selectionActive = selectedMediaIds.isNotEmpty()
-    if (viewMode == StorageViewMode.LIST) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            item(key = "overview", contentType = "overview") { overviewContent() }
-            if (filteredFiles.isEmpty()) {
-                item(key = "empty", contentType = "empty") { StorageEmptyFilesPlaceholder() }
-            } else {
-                items(
-                    items = filteredFiles,
-                    key = { it.mediaId },
-                    contentType = { "file_row" },
-                ) { entry ->
-                    val isSelected = entry.mediaId in selectedMediaIds
-                    StorageFileRow(
-                        entry = entry,
-                        thumbnailCache = thumbnailCache,
-                        isSelected = isSelected,
-                        selectionActive = selectionActive,
-                        onClick = {
-                            if (selectionActive) onToggleSelect(entry.mediaId) else onPreview(entry)
-                        },
-                        onToggleSelect = { onToggleSelect(entry.mediaId) },
-                        onOpen = { onOpen(entry) },
-                        onDelete = { onDelete(entry) },
-                    )
-                }
-            }
-        }
-    } else {
-        val isGallery = viewMode == StorageViewMode.GALLERY
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = if (isGallery) 108.dp else 156.dp),
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = if (isGallery) 8.dp else 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(if (isGallery) 4.dp else 10.dp),
-            verticalArrangement = Arrangement.spacedBy(if (isGallery) 4.dp else 10.dp),
-        ) {
-            item(
-                key = "overview",
-                span = { GridItemSpan(maxLineSpan) },
-                contentType = "overview",
-            ) { overviewContent() }
-            if (filteredFiles.isEmpty()) {
-                item(
-                    key = "empty",
-                    span = { GridItemSpan(maxLineSpan) },
-                    contentType = "empty",
-                ) { StorageEmptyFilesPlaceholder() }
-            } else {
-                gridItems(
-                    items = filteredFiles,
-                    key = { it.mediaId },
-                    contentType = { if (isGallery) "gallery_tile" else "grid_card" },
-                ) { entry ->
-                    val isSelected = entry.mediaId in selectedMediaIds
-                    StorageFileGridItem(
-                        entry = entry,
-                        thumbnailCache = thumbnailCache,
-                        isGallery = isGallery,
-                        isSelected = isSelected,
-                        selectionActive = selectionActive,
-                        onClick = {
-                            if (selectionActive) onToggleSelect(entry.mediaId) else onPreview(entry)
-                        },
-                        onToggleSelect = { onToggleSelect(entry.mediaId) },
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StorageEmptyFilesPlaceholder() {
-    Box(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            "No files match this filter",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -1083,7 +997,7 @@ private fun StorageBreakdownHeader(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun StorageFileRow(
+internal fun StorageFileRow(
     entry: StorageFileEntry,
     thumbnailCache: LruCache<String, ImageBitmap>,
     isSelected: Boolean,
@@ -1293,7 +1207,7 @@ private fun StorageFileRow(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun StorageFileGridItem(
+internal fun StorageFileGridItem(
     entry: StorageFileEntry,
     thumbnailCache: LruCache<String, ImageBitmap>,
     isGallery: Boolean,

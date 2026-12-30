@@ -7,6 +7,7 @@ import dev.zophop.data.decryptStreamWithKey
 import dev.zophop.data.encryptStreamWithKey
 import dev.zophop.domain.model.AppJson
 import dev.zophop.domain.model.CredentialType
+import dev.zophop.plugin.api.SharedHttpClient
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Call
@@ -75,7 +76,7 @@ internal object DesktopBlobTransferClient {
     const val COMPANION_SYNCED_BLOB_CRED_NAME = "Synced Blob Server (Phone)"
     private const val CHUNK_SIZE_BYTES = ChatRichLimits.BLOB_CHUNK_SIZE_BYTES
 
-    private val baseClient: OkHttpClient by lazy { OkHttpClient() }
+    private val baseClient: OkHttpClient get() = SharedHttpClient.baseClient
 
     private fun uploadClient(): OkHttpClient =
         baseClient

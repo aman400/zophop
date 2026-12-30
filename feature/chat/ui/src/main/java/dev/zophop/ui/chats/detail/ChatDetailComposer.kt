@@ -1489,6 +1489,7 @@ private fun MentionSuggestionBar(
             items(
                 items = candidates,
                 key = { "${it.peerId}:${it.username}" },
+                contentType = { "mention_candidate" },
             ) { candidate ->
                 val avatarBitmap =
                     remember(candidate.avatarUri, candidate.peerId, candidate.displayName) {

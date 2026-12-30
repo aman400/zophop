@@ -62,7 +62,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.Json
 import okhttp3.Call
 import java.io.File
 import java.util.UUID
@@ -94,17 +93,20 @@ internal fun resolveRelayTokenFromCredential(credential: Credential?): String {
         ?: ""
 }
 
+private val SAFE_MEDIA_ID_REGEX = Regex("[^a-zA-Z0-9._-]")
+private val SAFE_MEDIA_EXT_REGEX = Regex("[^a-zA-Z0-9]")
+
 internal fun resolveDesktopMediaTargetFile(
     mediaDir: File,
     mediaId: String,
     preferredFileName: String = "",
 ): File {
-    val safeId = mediaId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-    val safeExt = preferredFileName.substringAfterLast('.', "").replace(Regex("[^a-zA-Z0-9]"), "").take(8)
+    val safeId = mediaId.replace(SAFE_MEDIA_ID_REGEX, "_")
+    val safeExt = preferredFileName.substringAfterLast('.', "").replace(SAFE_MEDIA_EXT_REGEX, "").take(8)
     return File(mediaDir, if (safeExt.isNotBlank()) "$safeId.$safeExt" else safeId)
 }
 
-internal val TypingJson = Json { ignoreUnknownKeys = true }
+internal val TypingJson get() = dev.zophop.domain.model.AppJson
 
 class DesktopAppContainer(
     internal val appDir: File = File(System.getProperty("user.home"), ".zophop"),

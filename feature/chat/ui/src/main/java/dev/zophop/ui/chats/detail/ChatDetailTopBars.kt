@@ -88,7 +88,6 @@ import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
-import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichPayload
 import dev.zophop.data.ChatTransferState
 import dev.zophop.data.PeerProfileImageStore
@@ -295,7 +294,7 @@ private val SELECTION_MEDIA_PAYLOAD_TYPES =
 private fun extractSingleMediaPayload(single: ChatMessageEntity?): ChatRichPayload? {
     val msg = single?.takeIf { !it.isDeleted } ?: return null
     if (msg.messageType.uppercase() !in SELECTION_MEDIA_PAYLOAD_TYPES) return null
-    return ChatRichContentCodec.parsePayload(msg.payloadJson)?.takeIf { it.mediaId.isNotBlank() }
+    return parsePayloadCached(msg.payloadJson)?.takeIf { it.mediaId.isNotBlank() }
 }
 
 private fun collectPushableImmichItems(
@@ -306,8 +305,7 @@ private fun collectPushableImmichItems(
             msg.messageType.equals(ChatMessageType.PHOTO, ignoreCase = true) ||
                 msg.messageType.equals(ChatMessageType.VIDEO, ignoreCase = true)
         if (!msg.isDeleted && isPhotoOrVideo && ChatTransferState.isMediaTransferComplete(msg)) {
-            ChatRichContentCodec
-                .parsePayload(msg.payloadJson)
+            parsePayloadCached(msg.payloadJson)
                 ?.takeIf { it.mediaId.isNotBlank() }
                 ?.let { payload -> msg to payload }
         } else {

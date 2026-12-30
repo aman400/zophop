@@ -854,23 +854,19 @@ internal class P2pChatSyncCoordinator(
     suspend fun resolveBlobServerUrl(peer: P2pPeerConfig?): String {
         val peerUrl = peer?.blobServerUrl?.trim().orEmpty()
         if (peerUrl.isNotBlank()) return peerUrl
-        val allCreds = credentialRepository.getAllCredentials()
         val selectedId = settingsRepository.getSettings().p2pBlobCredentialId.trim()
         val selectedCred =
             if (selectedId.isNotBlank()) {
-                allCreds.firstOrNull {
-                    it.id == selectedId &&
-                        it.type == CredentialType.BLOB_AUTH &&
-                        !it.dataMap["serverUrl"].isNullOrBlank()
+                credentialRepository.getCredentialById(selectedId)?.takeIf {
+                    it.type == CredentialType.BLOB_AUTH && !it.dataMap["serverUrl"].isNullOrBlank()
                 }
             } else {
                 null
             }
         val resolvedCred =
             selectedCred
-                ?: allCreds.firstOrNull {
-                    it.type == CredentialType.BLOB_AUTH &&
-                        !it.dataMap["serverUrl"].isNullOrBlank()
+                ?: credentialRepository.getCredentialsByType(CredentialType.BLOB_AUTH).firstOrNull {
+                    !it.dataMap["serverUrl"].isNullOrBlank()
                 }
         return resolvedCred?.dataMap?.get("serverUrl")?.trim().orEmpty()
     }

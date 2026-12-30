@@ -78,7 +78,7 @@ fun ChatSettingsScreen(
     onBack: () -> Unit,
     chatsViewModel: ChatsViewModel? = null,
 ) {
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.chatSettingsUiState.collectAsState()
     val p2pServerStatus by viewModel.p2pServerStatus.collectAsState()
     val preconditionsState by viewModel.preconditions.collectAsState()
     val emptyPeerPolicies = remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap<String, dev.zophop.data.PeerLocationSharePolicy>()) }

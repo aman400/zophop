@@ -110,8 +110,7 @@ data class NodePluginManifest(
     private fun extractRegexNamedGroups(json: JsonObject, vars: MutableSet<String>) {
         val regexStr = json.optString("regex", "")
         if (regexStr.isBlank()) return
-        val namedGroupRegex = Regex("""[(][?][<]([a-zA-Z][a-zA-Z0-9_]*)[>]""")
-        namedGroupRegex.findAll(regexStr).forEach {
+        NAMED_GROUP_REGEX.findAll(regexStr).forEach {
             val name = it.groupValues[1]
             if (name.isNotBlank()) vars.add(name)
         }
@@ -143,5 +142,6 @@ data class NodePluginManifest(
 
     companion object {
         const val CURRENT_API_VERSION = 1
+        private val NAMED_GROUP_REGEX = Regex("""[(][?][<]([a-zA-Z][a-zA-Z0-9_]*)[>]""")
     }
 }

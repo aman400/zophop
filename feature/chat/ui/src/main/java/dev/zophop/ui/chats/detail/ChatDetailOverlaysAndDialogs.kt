@@ -39,7 +39,6 @@ import dev.zophop.data.ChatMediaStore
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatReactionEntity
-import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichPayload
 import dev.zophop.data.ChatTransferState
 import dev.zophop.domain.engine.executors.ChatNotificationHelper
@@ -139,7 +138,7 @@ internal fun ChatDetailRichOverlays(
                             (candidate.messageType.equals(ChatMessageType.PHOTO, ignoreCase = true) ||
                                 candidate.messageType.equals(ChatMessageType.VIDEO, ignoreCase = true))
                         ) {
-                            ChatRichContentCodec.parsePayload(candidate.payloadJson)?.let { parsed ->
+                            parsePayloadCached(candidate.payloadJson)?.let { parsed ->
                                 if (ChatTransferState.isMediaTransferComplete(candidate, parsed)) {
                                     candidate to parsed
                                 } else {
@@ -367,7 +366,7 @@ private fun hasAssociatedMediaFile(
     context: Context,
     msg: ChatMessageEntity,
 ): Boolean {
-    val payload = ChatRichContentCodec.parsePayload(msg.payloadJson) ?: return false
+    val payload = parsePayloadCached(msg.payloadJson) ?: return false
     val mediaId = payload.mediaId.trim()
     return mediaId.isNotEmpty() && ChatMediaStore.hasMedia(context, mediaId)
 }

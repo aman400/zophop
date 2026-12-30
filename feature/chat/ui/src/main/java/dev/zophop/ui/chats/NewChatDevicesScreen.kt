@@ -413,6 +413,7 @@ fun NewChatDevicesScreen(
                 items(
                     items = filteredDevices,
                     key = { it.peer.peerId },
+                    contentType = { "device_row" },
                 ) { device ->
                     val incomingLiveSession =
                         liveLocationSessions.values.firstOrNull {

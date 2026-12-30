@@ -445,8 +445,18 @@ object PeerProfileImageStore {
                     BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
                 } else {
                     val uri = Uri.parse(pathOrUri)
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     context.contentResolver.openInputStream(uri)?.use { stream ->
-                        BitmapFactory.decodeStream(stream)
+                        BitmapFactory.decodeStream(stream, null, bounds)
+                    }
+                    if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                        val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDimPx)
+                        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                        context.contentResolver.openInputStream(uri)?.use { stream ->
+                            BitmapFactory.decodeStream(stream, null, decodeOpts)
+                        }
+                    } else {
+                        null
                     }
                 }
             }.getOrNull()

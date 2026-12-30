@@ -7,6 +7,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
+import dev.zophop.plugin.api.SharedHttpClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -55,7 +56,7 @@ object GitHubAppUpdater {
     private const val DOWNLOAD_BUFFER_SIZE = 16 * 1024
 
     private val httpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        SharedHttpClient.newBuilder()
             .connectTimeout(HTTP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(HTTP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -238,7 +239,7 @@ object GitHubAppUpdater {
             }
             val safeName =
                 fileName
-                    .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                    .replace(SAFE_APK_FILENAME_REGEX, "_")
                     .ifBlank { "zophop-update.apk" }
             val outFile = File(updatesDir, safeName)
             try {
@@ -360,6 +361,7 @@ object GitHubAppUpdater {
         context.startActivity(intent)
     }
 
+    private val SAFE_APK_FILENAME_REGEX = Regex("[^a-zA-Z0-9._-]")
     private const val HTTP_FORBIDDEN = 403
     private const val HTTP_TOO_MANY_REQUESTS = 429
 }

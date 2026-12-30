@@ -17,6 +17,7 @@ import dev.zophop.data.CredentialRepository
 import dev.zophop.data.DatabaseEncryption
 import dev.zophop.domain.model.CredentialType
 import dev.zophop.p2p.P2pServiceManager
+import dev.zophop.plugin.api.SharedHttpClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType
@@ -95,7 +96,7 @@ internal object BlobUrlSecurity {
 }
 
 internal object BlobWorkerHttpClients {
-    private val sharedBaseClient: OkHttpClient by lazy { OkHttpClient() }
+    private val sharedBaseClient: OkHttpClient get() = SharedHttpClient.baseClient
 
     fun uploadClient(): OkHttpClient =
         sharedBaseClient
@@ -633,12 +634,11 @@ class BlobUploadWorker
 
         private suspend fun resolveAuthToken(blobUrl: String): String? {
             val normalizedTarget = blobUrl.trimEnd('/')
-            return credentialRepository.getAllCredentials()
+            return credentialRepository
+                .getCredentialsByType(CredentialType.BLOB_AUTH)
                 .firstOrNull { cred ->
                     val serverUrl = cred.dataMap["serverUrl"].orEmpty().trim().trimEnd('/')
-                    cred.type == CredentialType.BLOB_AUTH &&
-                        serverUrl.isNotBlank() &&
-                        normalizedTarget.startsWith(serverUrl, ignoreCase = true)
+                    serverUrl.isNotBlank() && normalizedTarget.startsWith(serverUrl, ignoreCase = true)
                 }?.dataMap?.get("token")?.trim()?.takeIf { it.isNotBlank() }
         }
 

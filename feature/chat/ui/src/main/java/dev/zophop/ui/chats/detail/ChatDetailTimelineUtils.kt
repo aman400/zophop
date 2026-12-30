@@ -224,7 +224,7 @@ internal fun ChatMessageEntity.isRetryableOutgoing(): Boolean =
 internal fun ChatMessageEntity.isResumableOrRetryable(): Boolean {
     if (isRetryableOutgoing()) return true
     if (isDeleted || payloadJson.isBlank()) return false
-    val payload = ChatRichContentCodec.parsePayload(payloadJson)
+    val payload = parsePayloadCached(payloadJson)
     return ChatTransferState.isResumableTransfer(
         payload = payload,
         isOutgoing = direction == ChatDirection.OUTGOING,
@@ -233,8 +233,7 @@ internal fun ChatMessageEntity.isResumableOrRetryable(): Boolean {
 
 internal fun ChatMessageEntity.isCancellableTransfer(): Boolean {
     if (isDeleted) return false
-    val payload =
-        if (payloadJson.isBlank()) null else ChatRichContentCodec.parsePayload(payloadJson)
+    val payload = parsePayloadCached(payloadJson)
     return ChatTransferState.isActiveTransfer(payload) ||
         ChatTransferState.isPaused(payload) ||
         (direction == ChatDirection.OUTGOING && deliveryStatus == ChatDeliveryStatus.QUEUED)

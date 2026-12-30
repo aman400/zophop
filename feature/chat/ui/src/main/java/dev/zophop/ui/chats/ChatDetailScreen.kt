@@ -123,6 +123,7 @@ import dev.zophop.ui.chats.detail.buildChatAliases
 import dev.zophop.ui.chats.detail.buildChatTimelineItems
 import dev.zophop.ui.chats.detail.computeInChatMatchingIndices
 import dev.zophop.ui.chats.detail.formatDetailDateSeparator
+import dev.zophop.ui.chats.detail.parsePayloadCached
 import dev.zophop.ui.chats.detail.prewarmChatBubbleCaches
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -1658,7 +1659,7 @@ fun ChatDetailScreen(
                                         m.messageType.equals(ChatMessageType.VIDEO, ignoreCase = true) ||
                                         m.messageType.equals(ChatMessageType.FILE, ignoreCase = true) ||
                                         m.messageType.equals(ChatMessageType.AUDIO, ignoreCase = true) ||
-                                        ChatRichContentCodec.parsePayload(m.payloadJson)?.mediaId.orEmpty().isNotBlank()
+                                        parsePayloadCached(m.payloadJson)?.mediaId.orEmpty().isNotBlank()
                                 }
                             if (onDeleteMessageForEveryone != null || hasMedia) {
                                 pendingDeleteMessages = selected
@@ -2969,13 +2970,13 @@ private fun filterUnmatchedOptimisticMessages(
     return optimisticPending.filter { pending ->
         if (pending.id in dbIds) return@filter false
         val pendingMediaId =
-            ChatRichContentCodec.parsePayload(pending.payloadJson)?.mediaId.orEmpty()
+            parsePayloadCached(pending.payloadJson)?.mediaId.orEmpty()
         val matchIdx =
             if (pendingMediaId.isNotBlank()) {
                 unmatchedRecentDb.indexOfFirst { dbMsg ->
                     dbMsg.direction == pending.direction &&
                         dbMsg.messageType == pending.messageType &&
-                        ChatRichContentCodec.parsePayload(dbMsg.payloadJson)?.mediaId == pendingMediaId
+                        parsePayloadCached(dbMsg.payloadJson)?.mediaId == pendingMediaId
                 }
             } else {
                 unmatchedRecentDb.indexOfFirst { dbMsg ->

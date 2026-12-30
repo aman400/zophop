@@ -429,7 +429,7 @@ fun MainAppScreen(
             onSearchQueryChange = { settingsSearchQuery = it },
         )
 
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.mainAppShellState.collectAsState()
     val workflowsNullable by viewModel.workflows.collectAsState(initial = null)
     val credentialsNullable by viewModel.credentials.collectAsState(initial = null)
     val preconditionsNullable by viewModel.preconditions.collectAsState(initial = null)
