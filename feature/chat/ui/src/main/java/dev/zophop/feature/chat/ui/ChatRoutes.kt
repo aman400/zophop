@@ -167,6 +167,7 @@ fun ChatDetailRoute(
     enterToSend: Boolean = false,
     onOpenDeliveryPolicy: ((ConnectedChatDevice) -> Unit)? = null,
     onOpenChatSettings: (() -> Unit)? = null,
+    onOpenCallSettings: (() -> Unit)? = null,
     onOpenPairingSettings: ((ConnectedChatDevice) -> Unit)? = null,
     onStartVoiceCall: ((ConnectedChatDevice) -> Unit)? = null,
     onStartVideoCall: ((ConnectedChatDevice) -> Unit)? = null,
@@ -393,6 +394,7 @@ fun ChatDetailRoute(
                 null
             },
         onOpenChatSettings = onOpenChatSettings,
+        onOpenCallSettings = onOpenCallSettings,
         onOpenPairingSettings =
             if (connectedDevice != null && onOpenPairingSettings != null) {
                 { onOpenPairingSettings(connectedDevice) }

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Download
@@ -144,6 +145,7 @@ fun SettingsScreen(
     searchQuery: String = "",
     onClearSearch: (() -> Unit)? = null,
     onOpenChatSettings: () -> Unit = {},
+    onOpenCallSettings: () -> Unit = {},
     onOpenCredentials: () -> Unit = {},
 ) {
     val uiState by viewModel.settingsUiState.collectAsState()
@@ -255,7 +257,7 @@ fun SettingsScreen(
     }
 
     val sectionHost =
-        remember(viewModel, context, renderPermissionsSection, onOpenChatSettings) {
+        remember(viewModel, context, renderPermissionsSection, onOpenChatSettings, onOpenCallSettings) {
             object : SettingsSectionHost {
                 override val chatRepository = viewModel.chatRepository
                 override val renderPermissionsSection = renderPermissionsSection
@@ -292,6 +294,8 @@ fun SettingsScreen(
                     authenticateSecurityToggle(enabled)
 
                 override fun onOpenChatSettings() = onOpenChatSettings()
+
+                override fun onOpenCallSettings() = onOpenCallSettings()
 
                 override fun onOpenBackup() {
                     showCloudBackupDialog = true
@@ -333,6 +337,7 @@ fun SettingsScreen(
                 settingsRootMenuItems(
                     onSelectGroup = { activeGroup = it },
                     onOpenChatSettings = onOpenChatSettings,
+                    onOpenCallSettings = onOpenCallSettings,
                     onOpenBackup = { showCloudBackupDialog = true },
                     onOpenStorage = { showStorageManagerDialog = true },
                 )
@@ -412,6 +417,7 @@ internal data class SettingsSearchMatches(
     val showTheme: Boolean,
     val showTimeFormat: Boolean,
     val showChatSettings: Boolean,
+    val showCallSettings: Boolean,
     val showVaultLock: Boolean,
     val showConcurrency: Boolean,
     val showPermissions: Boolean,
@@ -426,6 +432,7 @@ internal data class SettingsSearchMatches(
                 showTheme ||
                 showTimeFormat ||
                 showChatSettings ||
+                showCallSettings ||
                 showVaultLock ||
                 showConcurrency ||
                 showPermissions ||
@@ -462,7 +469,13 @@ internal fun computeSettingsSearchMatches(
             matchesSettingsQuery(
                 trimmedQuery,
                 "Chat & P2P Settings",
-                "smart chat actions sounds p2p device listener port network mode wss signaling relay stun turn wake",
+                "smart chat actions sounds p2p device listener port network mode wss signaling relay",
+            ),
+        showCallSettings =
+            matchesSettingsQuery(
+                trimmedQuery,
+                "Call Settings",
+                "voice video call quality bitrate auto pip screen share stun turn wake",
             ),
         showVaultLock =
             matchesSettingsQuery(
@@ -511,6 +524,7 @@ internal fun computeSettingsSearchMatches(
 private fun androidx.compose.foundation.lazy.LazyListScope.settingsRootMenuItems(
     onSelectGroup: (SettingsGroup) -> Unit,
     onOpenChatSettings: () -> Unit,
+    onOpenCallSettings: () -> Unit,
     onOpenBackup: () -> Unit,
     onOpenStorage: () -> Unit,
 ) {
@@ -536,9 +550,18 @@ private fun androidx.compose.foundation.lazy.LazyListScope.settingsRootMenuItems
         SettingsNavigationCard(
             icon = Icons.AutoMirrored.Filled.Chat,
             title = "Chat & P2P Settings",
-            subtitle = "Smart actions, sounds, P2P listener, WSS signaling & STUN/TURN relay",
+            subtitle = "Smart actions, sounds, P2P listener & WSS signaling",
             onClick = onOpenChatSettings,
             testTag = "settings_chat_p2p_card",
+        )
+    }
+    item(key = "settings_call_nav") {
+        SettingsNavigationCard(
+            icon = Icons.Default.Call,
+            title = "Call Settings",
+            subtitle = "Voice & video quality, auto-PiP on screen share, STUN/TURN & wake",
+            onClick = onOpenCallSettings,
+            testTag = "settings_call_card",
         )
     }
     item(key = "settings_group_backup") {

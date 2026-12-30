@@ -47,7 +47,9 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material3.Badge
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -242,6 +244,8 @@ sealed class MainScreenDestination {
 
     object ChatSettings : MainScreenDestination()
 
+    object CallSettings : MainScreenDestination()
+
     data class EditWorkflow(
         val workflow: Workflow,
     ) : MainScreenDestination()
@@ -291,6 +295,7 @@ fun MainAppScreen(
     var activeCreatePreconditionCallback by remember { mutableStateOf<((PreconditionEntity) -> Unit)?>(null) }
     var showNewChatScreen by remember { mutableStateOf(false) }
     var showChatSettingsScreen by rememberSaveable { mutableStateOf(false) }
+    var showCallSettingsScreen by rememberSaveable { mutableStateOf(false) }
     var showP2pPairingSheet by remember { mutableStateOf(false) }
     var initialPairingUriForSheet by remember { mutableStateOf<String?>(null) }
     val pendingPairingUri by viewModel.pendingPairingUri.collectAsState()
@@ -528,6 +533,7 @@ fun MainAppScreen(
             showAddPreconditionScreen,
             activeEditingPrecondition,
             showChatSettingsScreen,
+            showCallSettingsScreen,
             showNewChatScreen,
             activeChatThread,
         ) {
@@ -539,6 +545,7 @@ fun MainAppScreen(
                         activeEditingPrecondition,
                     )
                 showChatSettingsScreen -> MainScreenDestination.ChatSettings
+                showCallSettingsScreen -> MainScreenDestination.CallSettings
                 activeChatThread != null ->
                     MainScreenDestination.ViewChat(
                         chatId = activeChatThread!!.chatId,
@@ -776,6 +783,18 @@ fun MainAppScreen(
                             onBack = { showChatSettingsScreen = false },
                         )
                     }
+                    is MainScreenDestination.CallSettings -> {
+                        CallSettingsScreen(
+                            viewModel = viewModel,
+                            onOpenCredentials = {
+                                showCallSettingsScreen = false
+                                activeChatThread = null
+                                showNewChatScreen = false
+                                selectedTab = AppTab.CREDENTIALS
+                            },
+                            onBack = { showCallSettingsScreen = false },
+                        )
+                    }
                     is MainScreenDestination.ViewChat -> {
                         ChatDetailRoute(
                             chatsViewModel = resolvedChatsViewModel,
@@ -786,6 +805,7 @@ fun MainAppScreen(
                             enableContextualActions = uiState.enableSmartChatActions,
                             enterToSend = uiState.enterToSend,
                             onOpenChatSettings = { showChatSettingsScreen = true },
+                            onOpenCallSettings = { showCallSettingsScreen = true },
                             onOpenPairingSettings = { device -> pairingSettingsTargetDevice = device },
                             onOpenDeliveryPolicy = openDeliveryPolicyForDevice,
                             onStartVoiceCall =
@@ -987,6 +1007,7 @@ fun MainAppScreen(
                                             },
                                             onEditPrecondition = { activeEditingPrecondition = it },
                                             onOpenChatSettings = { showChatSettingsScreen = true },
+                                            onOpenCallSettings = { showCallSettingsScreen = true },
                                             onOpenPairingSettings = { device -> pairingSettingsTargetDevice = device },
                                             onOpenDeliveryPolicy = openDeliveryPolicyForDevice,
                                             onOpenCredentials = { selectedTab = AppTab.CREDENTIALS },
@@ -1192,6 +1213,7 @@ private fun MainTopAppBar(
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onOpenChatSettings: () -> Unit = {},
+    onOpenCallSettings: () -> Unit = {},
     onOpenMyProfile: () -> Unit = {},
 ) {
     when {
@@ -1284,6 +1306,7 @@ private fun MainTopAppBar(
                 onExportBackup = onExportBackup,
                 onImportBackup = onImportBackup,
                 onOpenChatSettings = onOpenChatSettings,
+                onOpenCallSettings = onOpenCallSettings,
                 onOpenMyProfile = onOpenMyProfile,
             )
         }
@@ -1525,6 +1548,7 @@ private fun MainDefaultTopAppBar(
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onOpenChatSettings: () -> Unit = {},
+    onOpenCallSettings: () -> Unit = {},
     onOpenMyProfile: () -> Unit = {},
 ) {
     val visibleCredentialCount =
@@ -1612,6 +1636,7 @@ private fun MainDefaultTopAppBar(
                 onExportBackup = onExportBackup,
                 onImportBackup = onImportBackup,
                 onOpenChatSettings = onOpenChatSettings,
+                onOpenCallSettings = onOpenCallSettings,
                 onOpenMyProfile = onOpenMyProfile,
             )
         },
@@ -1695,6 +1720,7 @@ private fun MainTopBarOverflowMenu(
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onOpenChatSettings: () -> Unit = {},
+    onOpenCallSettings: () -> Unit = {},
     onOpenMyProfile: () -> Unit = {},
 ) {
     var showMenu by remember { mutableStateOf(false) }
@@ -1747,6 +1773,16 @@ private fun MainTopBarOverflowMenu(
                     onClick = {
                         showMenu = false
                         onOpenChatSettings()
+                    },
+                )
+                MainOverflowMenuRow(
+                    icon = Icons.Outlined.Call,
+                    label = "Call settings",
+                    badgeContainer = cs.surfaceContainerHighest,
+                    iconTint = cs.onSurfaceVariant,
+                    onClick = {
+                        showMenu = false
+                        onOpenCallSettings()
                     },
                 )
                 if (unreadChatCount > 0) {
@@ -2124,6 +2160,7 @@ private fun MainTabContent(
     onViewQueue: (Workflow) -> Unit,
     onEditPrecondition: (PreconditionEntity) -> Unit,
     onOpenChatSettings: () -> Unit = {},
+    onOpenCallSettings: () -> Unit = {},
     onOpenPairingSettings: ((ConnectedChatDevice) -> Unit)? = null,
     onOpenDeliveryPolicy: ((ConnectedChatDevice) -> Unit)? = null,
     onOpenCredentials: () -> Unit = {},
@@ -2234,6 +2271,7 @@ private fun MainTabContent(
                 searchQuery = if (settingsControls.isSearchActive) settingsControls.searchQuery else "",
                 onClearSearch = settingsControls.onCloseSearch,
                 onOpenChatSettings = onOpenChatSettings,
+                onOpenCallSettings = onOpenCallSettings,
                 onOpenCredentials = onOpenCredentials,
             )
         }

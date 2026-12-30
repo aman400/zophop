@@ -64,7 +64,6 @@ import dev.zophop.feature.location.ui.LiveLocationPeerSettingItem
 import dev.zophop.feature.location.ui.LiveLocationSettingsCard
 import dev.zophop.ui.chats.MyProfileSettingsCard
 import dev.zophop.ui.chats.MyProfileSheet
-import dev.zophop.ui.p2p.P2pCallTraversalSettingsCard
 import dev.zophop.ui.p2p.P2pListenerSettingsCard
 import dev.zophop.ui.p2p.P2pPairingBottomSheet
 import dev.zophop.ui.p2p.P2pWssRelaySettingsCard
@@ -269,35 +268,6 @@ fun ChatSettingsScreen(
                     onSelectMode = { mode ->
                         viewModel.updateP2pLargeFileTransferMode(mode)
                     },
-                    onOpenCredentials = onOpenCredentials,
-                )
-            }
-
-            item(key = "chat_settings_call_traversal", contentType = "call_traversal_card") {
-                P2pCallTraversalSettingsCard(
-                    iceEnabled = uiState.p2pCallIceEnabled,
-                    stunUrls = uiState.p2pCallStunUrls,
-                    turnUrl = uiState.p2pCallTurnUrl,
-                    turnUsername = uiState.p2pCallTurnUsername,
-                    turnPassword = uiState.p2pCallTurnPassword,
-                    forceRelay = uiState.p2pCallForceRelay,
-                    wakeNodeId = uiState.p2pCallWakeNodeId,
-                    credentials = credentials,
-                    onToggleIceEnabled = { viewModel.updateP2pCallIceEnabled(it) },
-                    onApplyIceConfig = { stun, turn, user, pass, forceRelay ->
-                        viewModel.updateP2pCallIceServers(stun, turn, user, pass, forceRelay)
-                        Toast.makeText(context, "Updated voice call STUN/TURN config", Toast.LENGTH_SHORT).show()
-                    },
-                    onSelectWakeNodeId = { viewModel.updateP2pCallWakeNodeId(it) },
-                    isLockEnabled = uiState.lockCredentialsWithBiometric,
-                    selectedTurnCredentialId = uiState.p2pCallTurnCredentialId,
-                    onSelectTurnCredentialId = { viewModel.updateP2pCallTurnCredentialId(it) },
-                    videoQuality = uiState.p2pCallVideoQuality,
-                    audioQuality = uiState.p2pCallAudioQuality,
-                    onSelectVideoQuality = { viewModel.updateP2pCallQuality(videoQuality = it) },
-                    onSelectAudioQuality = { viewModel.updateP2pCallQuality(audioQuality = it) },
-                    autoPipOnScreenShare = uiState.p2pCallAutoPipOnScreenShare,
-                    onToggleAutoPipOnScreenShare = { viewModel.updateP2pCallAutoPipOnScreenShare(it) },
                     onOpenCredentials = onOpenCredentials,
                 )
             }

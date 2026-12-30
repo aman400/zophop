@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -195,9 +196,11 @@ internal fun VideoCallScreen(
         val pipHeightDp = 164.dp
         val edgeMarginPx = with(density) { 16.dp.toPx() }
         val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
+        val navBarBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
         val topReservedPx =
             statusBarTopPx + with(density) { if (effectiveControlsVisible) 124.dp.toPx() else 16.dp.toPx() }
-        val bottomReservedPx = with(density) { if (effectiveControlsVisible) 138.dp.toPx() else 28.dp.toPx() }
+        val bottomReservedPx =
+            navBarBottomPx + with(density) { if (effectiveControlsVisible) 168.dp.toPx() else 28.dp.toPx() }
         val maxWidthPx = with(density) { (maxWidth - pipWidthDp).toPx().coerceAtLeast(0f) }
         val maxHeightPx = with(density) { (maxHeight - pipHeightDp).toPx().coerceAtLeast(0f) }
 
@@ -211,7 +214,7 @@ internal fun VideoCallScreen(
 
         var hasInitializedPipPos by remember(state.callId) { mutableStateOf(false) }
 
-        LaunchedEffect(maxWidthPx, maxHeightPx, effectiveControlsVisible, topReservedPx) {
+        LaunchedEffect(maxWidthPx, maxHeightPx, effectiveControlsVisible, topReservedPx, bottomReservedPx) {
             val minX = edgeMarginPx
             val maxX = (maxWidthPx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
             val minY = topReservedPx

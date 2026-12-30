@@ -51,7 +51,7 @@ data class AppSettings(
     val p2pCallTurnCredentialId: String = "",
     val p2pCallVideoQuality: String = CALL_VIDEO_QUALITY_HD,
     val p2pCallAudioQuality: String = CALL_AUDIO_QUALITY_STANDARD,
-    val p2pCallAutoPipOnScreenShare: Boolean = true,
+    val p2pCallAutoPipOnScreenShare: Boolean = false,
     val immichCredentialId: String = "",
     val immichAutoSaveImages: Boolean = false,
     val immichAutoSaveVideos: Boolean = false,
@@ -162,7 +162,7 @@ class EncryptedSettingsRepository(
             p2pCallAudioQuality =
                 getNonBlankString(KEY_P2P_CALL_AUDIO_QUALITY, AppSettings.CALL_AUDIO_QUALITY_STANDARD),
             p2pCallAutoPipOnScreenShare =
-                storage.getBoolean(KEY_P2P_CALL_AUTO_PIP_ON_SCREEN_SHARE, true),
+                storage.getBoolean(KEY_P2P_CALL_AUTO_PIP_ON_SCREEN_SHARE, false),
             immichCredentialId = decryptPreferenceString(KEY_IMMICH_CREDENTIAL_ID, ""),
             immichAutoSaveImages = storage.getBoolean(KEY_IMMICH_AUTO_SAVE_IMAGES, false),
             immichAutoSaveVideos = storage.getBoolean(KEY_IMMICH_AUTO_SAVE_VIDEOS, false),

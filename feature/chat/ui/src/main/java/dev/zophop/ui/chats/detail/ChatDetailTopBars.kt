@@ -119,6 +119,7 @@ internal fun ChatDetailScaffoldTopBar(
     onRefreshDeviceStatus: (() -> Unit)?,
     onOpenDeliveryPolicy: (() -> Unit)?,
     onOpenChatSettings: (() -> Unit)? = null,
+    onOpenCallSettings: (() -> Unit)? = null,
     onOpenPairingSettings: (() -> Unit)? = null,
     onStartVoiceCall: (() -> Unit)? = null,
     onStartVideoCall: (() -> Unit)? = null,
@@ -228,6 +229,7 @@ internal fun ChatDetailScaffoldTopBar(
                     onRefreshDeviceStatus = onRefreshDeviceStatus,
                     onOpenDeliveryPolicy = onOpenDeliveryPolicy,
                     onOpenChatSettings = onOpenChatSettings,
+                    onOpenCallSettings = onOpenCallSettings,
                     onOpenPairingSettings = onOpenPairingSettings,
                     onStartVoiceCall = onStartVoiceCall,
                     onStartVideoCall = onStartVideoCall,
@@ -838,6 +840,7 @@ internal fun ChatDetailTopBar(
     onRefreshDeviceStatus: (() -> Unit)?,
     onOpenDeliveryPolicy: (() -> Unit)?,
     onOpenChatSettings: (() -> Unit)? = null,
+    onOpenCallSettings: (() -> Unit)? = null,
     onOpenPairingSettings: (() -> Unit)? = null,
     onStartVoiceCall: (() -> Unit)? = null,
     onStartVideoCall: (() -> Unit)? = null,
@@ -1221,6 +1224,18 @@ internal fun ChatDetailTopBar(
                                     onClick = {
                                         showOverflowMenu = false
                                         onOpenChatSettings()
+                                    },
+                                )
+                            }
+                            if (onOpenCallSettings != null) {
+                                ChatOverflowMenuRow(
+                                    icon = Icons.Outlined.Call,
+                                    label = "Call settings",
+                                    badgeContainer = cs.surfaceContainerHighest,
+                                    iconTint = cs.onSurfaceVariant,
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onOpenCallSettings()
                                     },
                                 )
                             }

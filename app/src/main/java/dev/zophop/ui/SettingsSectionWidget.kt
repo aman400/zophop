@@ -2,6 +2,7 @@ package dev.zophop.ui
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -38,6 +39,8 @@ internal interface SettingsSectionHost {
     fun onToggleVaultLock(enabled: Boolean)
 
     fun onOpenChatSettings()
+
+    fun onOpenCallSettings()
 
     fun onOpenBackup()
 
@@ -135,9 +138,25 @@ internal data class ChatSettingsNavSectionWidget(
         SettingsNavigationCard(
             icon = Icons.AutoMirrored.Filled.Chat,
             title = "Chat & P2P Settings",
-            subtitle = "Smart actions, sounds, P2P listener, WSS signaling & STUN/TURN relay",
+            subtitle = "Smart actions, sounds, P2P listener & WSS signaling",
             onClick = host::onOpenChatSettings,
             testTag = "settings_chat_p2p_card",
+        )
+    }
+}
+
+@Immutable
+internal data class CallSettingsNavSectionWidget(
+    override val key: String,
+) : SettingsSectionWidget {
+    @Composable
+    override fun Content(host: SettingsSectionHost) {
+        SettingsNavigationCard(
+            icon = Icons.Default.Call,
+            title = "Call Settings",
+            subtitle = "Voice & video quality, auto-PiP on screen share, STUN/TURN & wake",
+            onClick = host::onOpenCallSettings,
+            testTag = "settings_call_card",
         )
     }
 }
@@ -303,6 +322,9 @@ internal object SettingsSectionRegistry {
             }
             if (matches.showChatSettings) {
                 add(ChatSettingsNavSectionWidget(key = "settings_chat_p2p_nav"))
+            }
+            if (matches.showCallSettings) {
+                add(CallSettingsNavSectionWidget(key = "settings_call_nav"))
             }
             if (matches.showVaultLock) {
                 add(

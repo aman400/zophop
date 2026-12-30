@@ -68,7 +68,7 @@ fun P2pCallTraversalSettingsCard(
     audioQuality: String = CallAudioQualityPreset.STANDARD.key,
     onSelectVideoQuality: (String) -> Unit = {},
     onSelectAudioQuality: (String) -> Unit = {},
-    autoPipOnScreenShare: Boolean = true,
+    autoPipOnScreenShare: Boolean = false,
     onToggleAutoPipOnScreenShare: (Boolean) -> Unit = {},
     onOpenCredentials: (() -> Unit)? = null,
 ) {
