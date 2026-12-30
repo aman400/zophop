@@ -439,15 +439,21 @@ private fun copyTextToClipboard(text: String) {
     }
 }
 
+private val NOTIF_DATE_FORMAT_24H =
+    ThreadLocal.withInitial { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
+
+private val NOTIF_DATE_FORMAT_12H =
+    ThreadLocal.withInitial { SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()) }
+
 private fun formatNotificationTimestamp(
     timestampMs: Long,
     timeFormat: AppTimeFormat,
 ): String {
-    val pattern =
+    val formatter =
         if (timeFormat == AppTimeFormat.HOUR_24) {
-            "MMM d, HH:mm"
+            NOTIF_DATE_FORMAT_24H.get()
         } else {
-            "MMM d, h:mm a"
+            NOTIF_DATE_FORMAT_12H.get()
         }
-    return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(timestampMs))
+    return formatter.format(Date(timestampMs))
 }

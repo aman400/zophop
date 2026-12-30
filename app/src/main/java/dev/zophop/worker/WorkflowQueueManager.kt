@@ -309,11 +309,12 @@ class WorkflowQueueManager @Inject constructor(
                 val showNotif = settings?.showWorkflowNotifications ?: false
                 val maxParallel = (settings?.maxParallelExecutions ?: DEFAULT_MAX_PARALLEL_EXECUTIONS).coerceIn(1, 10)
 
+                val workflowCache = HashMap<String, Workflow?>()
                 for (log in queuedLogs) {
                     if (!awaitCompletion && ExecutionJobRegistry.activeExecutionCount() >= maxParallel) {
                         break
                     }
-                    val workflow = workflowRepository.getWorkflowById(log.workflowId)
+                    val workflow = workflowCache.getOrPut(log.workflowId) { workflowRepository.getWorkflowById(log.workflowId) }
                     if (workflow != null && workflow.isEnabled) {
                         enqueueOrCollectQueuedJob(
                             workflow = workflow,
@@ -376,23 +377,27 @@ class WorkflowQueueManager @Inject constructor(
         fromWorker: Boolean,
     ) {
         val nowMs = System.currentTimeMillis()
+        val stepsByLogId =
+            remainingQueued.associate { log ->
+                log.id to log.logs.toNodeExecutionSteps()
+            }
         val earliestNextRetryAtMs =
             remainingQueued
                 .mapNotNull { log ->
                     val savedNext = contextStore.getRecord(log.id)?.nextRetryAtMs?.takeIf { it > nowMs }
                     val stepNext =
-                        log.logs
-                            .toNodeExecutionSteps()
+                        stepsByLogId[log.id]
                             ?.firstNotNullOfOrNull { it.nextRetryAtMs?.takeIf { t -> t > nowMs } }
                     savedNext ?: stepNext
                 }.minOrNull()
                 ?: (nowMs + BASE_RETRY_BACKOFF_MS)
         scheduleAlarmRetry(resolvedAppContext, earliestNextRetryAtMs)
         if (!fromWorker) {
+            val workflowCache = HashMap<String, Workflow?>()
             val remainingRequiresNetwork =
                 remainingQueued.all { log ->
-                    val wf = workflowRepository.getWorkflowById(log.workflowId)
-                    val steps = log.logs.toNodeExecutionSteps()
+                    val wf = workflowCache.getOrPut(log.workflowId) { workflowRepository.getWorkflowById(log.workflowId) }
+                    val steps = stepsByLogId[log.id]
                     val failedNodeId = wf?.let { resolveRetryStartNodeId(it, steps) }
                     wf != null && requiresNetworkConstraint(wf, failedNodeId)
                 }
@@ -953,8 +958,9 @@ class WorkflowQueueManager @Inject constructor(
             contextStore: PendingExecutionContextStore? = null,
         ) {
             val queuedLogs = workflowRepository.getQueuedWorkflowLogs()
+            val workflowCache = HashMap<String, Workflow?>()
             for (log in queuedLogs) {
-                val workflow = workflowRepository.getWorkflowById(log.workflowId)
+                val workflow = workflowCache.getOrPut(log.workflowId) { workflowRepository.getWorkflowById(log.workflowId) }
                 val steps = log.logs.toNodeExecutionSteps()
                 val timeoutMinutes = resolveEffectiveQueueTimeoutMinutes(workflow, log, steps)
                 val savedDeadlineMs = contextStore?.getRecord(log.id)?.queueDeadlineMs

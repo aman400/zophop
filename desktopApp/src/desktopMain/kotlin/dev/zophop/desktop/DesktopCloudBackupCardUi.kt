@@ -777,7 +777,7 @@ fun DesktopCloudBackupCard(
                     Text(
                         text =
                             if (lastSyncMs > 0L) {
-                                val whenText = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(lastSyncMs))
+                                val whenText = formatDesktopBackupTimestamp(lastSyncMs)
                                 val lastBytes = prefs.getString(DesktopCloudBackupPrefs.KEY_LAST_SYNC_BYTES).toLongOrNull() ?: 0L
                                 val lastMsgs = prefs.getString(DesktopCloudBackupPrefs.KEY_LAST_SYNC_MESSAGES).toIntOrNull() ?: 0
                                 val lastWfs = prefs.getString(DesktopCloudBackupPrefs.KEY_LAST_SYNC_WORKFLOWS).toIntOrNull() ?: 0
@@ -842,7 +842,7 @@ fun DesktopCloudBackupCard(
                     val nextMs = if (lastMs > 0L) lastMs + intervalMs else 0L
                     val schedText =
                         if (nextMs > System.currentTimeMillis()) {
-                            "Next automatic backup: ${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(nextMs))}"
+                            "Next automatic backup: ${formatDesktopBackupTimestamp(nextMs)}"
                         } else {
                             "Automatic backup due soon (checks every 15 min)"
                         }
@@ -878,7 +878,7 @@ fun DesktopCloudBackupCard(
                             Text(
                                 text =
                                     if (latest != null) {
-                                        val whenText = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(desktopSnapshotCreatedAtMs(latest.createdAt)))
+                                        val whenText = formatDesktopBackupTimestamp(desktopSnapshotCreatedAtMs(latest.createdAt))
                                         "Latest: ${latest.kind.uppercase()} • $whenText • ${latest.messageCount} msgs • ${formatBytesDesktop(latest.chatBytes + latest.mediaBytes)}"
                                     } else {
                                         "Browse backup history on server to restore"
@@ -1046,3 +1046,9 @@ private fun DesktopPassphraseEditorBlock(
         }
     }
 }
+
+private val DESKTOP_BACKUP_DATE_FORMAT =
+    ThreadLocal.withInitial { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US) }
+
+private fun formatDesktopBackupTimestamp(timestampMs: Long): String =
+    DESKTOP_BACKUP_DATE_FORMAT.get().format(Date(timestampMs))
