@@ -274,3 +274,80 @@ SMTP_FROM=ZopHop Backup <backup@yourdomain.com>
   docker exec zophop-server /zophop-server -set-quota alice:21474836480
   ```
 
+---
+
+## Reverse Proxy (Caddy & Traefik)
+
+Run everything with `docker compose up -d`, or start only the servers you need:
+- **Calls only (STUN/TURN + Relay):** `docker compose up -d caddy cert-sync coturn wss-relay`
+- **Backups & Large Files only:** `docker compose up -d caddy zophop-server minio`
+- **Push Wake Pings only:** `docker compose up -d caddy ntfy`
+- **Single-Instance (Relay + ZopHop Server together):** Set `RELAY_ENABLED=true` and `RELAY_AUTH_TOKEN` in `.env`, skip `wss-relay`, and run `docker compose up -d caddy zophop-server minio`. `zophop-server:8081` serves `wss://$ZOPHOP_DOMAIN/p2p/v1/relay` on the same domain & port (no separate relay router needed).
+
+### Option A: Built-in Caddy (Recommended)
+Caddy is included by default (`deploy/conf/Caddyfile`) and handles Let's Encrypt HTTPS automatically:
+- `TURN_DOMAIN` → `wss-relay:8080` (`/p2p/v1/relay`)
+- `NTFY_DOMAIN` → `ntfy:80`
+- `ZOPHOP_DOMAIN` → `zophop-server:8081` (and presigned `/{S3_BUCKET}/*` requests → `minio:9000`)
+
+`cert-sync` automatically copies Caddy's certificates for `coturn` (port `5349`).
+
+### Option B: Traefik
+If you already run Traefik on an external Docker network (e.g. `proxy`), add a `docker-compose.traefik.yml` override to disable Caddy and route via labels:
+
+```yaml
+networks:
+  proxy:
+    external: true
+
+services:
+  caddy:
+    profiles: ["disabled"]
+
+  wss-relay:
+    networks: [default, proxy]
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=proxy"
+      - "traefik.http.routers.zophop-relay.rule=Host(`${TURN_DOMAIN}`) && PathPrefix(`/p2p/v1/relay`)"
+      - "traefik.http.routers.zophop-relay.tls.certresolver=letsencrypt"
+      - "traefik.http.services.zophop-relay.loadbalancer.server.port=8080"
+
+  ntfy:
+    networks: [default, proxy]
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=proxy"
+      - "traefik.http.routers.zophop-ntfy.rule=Host(`${NTFY_DOMAIN}`)"
+      - "traefik.http.routers.zophop-ntfy.tls.certresolver=letsencrypt"
+      - "traefik.http.services.zophop-ntfy.loadbalancer.server.port=80"
+
+  zophop-server:
+    networks: [default, proxy]
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=proxy"
+      - "traefik.http.routers.zophop-server.rule=Host(`${ZOPHOP_DOMAIN}`)"
+      - "traefik.http.routers.zophop-server.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.zophop-server.priority=10"
+      - "traefik.http.services.zophop-server.loadbalancer.server.port=8081"
+
+  minio:
+    networks: [default, proxy]
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=proxy"
+      - "traefik.http.routers.zophop-s3.rule=Host(`${ZOPHOP_DOMAIN}`) && PathPrefix(`/${S3_BUCKET:-zophop-backups}/`) && Method(`GET`,`HEAD`,`PUT`) && QueryRegexp(`X-Amz-Signature`, `.+`)"
+      - "traefik.http.routers.zophop-s3.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.zophop-s3.priority=20"
+      - "traefik.http.services.zophop-s3.loadbalancer.server.port=9000"
+```
+
+Start with:
+```bash
+docker compose -f docker-compose.yml -f docker-compose.traefik.yml up -d
+```
+
+*Tip: If you need `turns:` (port `5349`) with Traefik, use `ldez/traefik-certs-dumper` to export certs from `acme.json` into `turn_certs`.*
+
+
