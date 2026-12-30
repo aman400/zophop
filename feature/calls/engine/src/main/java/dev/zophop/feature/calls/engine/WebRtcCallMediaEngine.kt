@@ -738,9 +738,14 @@ class WebRtcCallMediaEngine
                     sender.setParameters(params)
                 }
             }
-            if (!isScreenSharing && desiredLocalVideoEnabled && hasCameraPermission() && !isCameraSuspendedForBackground) {
+            if (canCaptureCameraLocked()) {
                 startCameraCaptureLocked()
             }
+        }
+
+        private fun canCaptureCameraLocked(): Boolean {
+            if (isScreenSharing || isCameraSuspendedForBackground) return false
+            return desiredLocalVideoEnabled && hasCameraPermission()
         }
 
         private fun attachDiscoveredRemoteVideoTrack(track: VideoTrack) {
