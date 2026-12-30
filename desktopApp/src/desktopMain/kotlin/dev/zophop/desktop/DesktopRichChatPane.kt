@@ -25,7 +25,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LocationOn
@@ -1987,88 +1986,7 @@ fun DesktopChatsPane(
                             modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp),
                         )
                     }
-                    if (peer != null) {
-                        editTarget?.let { target ->
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(
-                                        Icons.Default.Edit,
-                                        contentDescription = null,
-                                        tint = palette.accent,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            "Editing message",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = palette.accent,
-                                        )
-                                        Text(
-                                            dev.zophop.data.ChatMarkdownParser.stripToPlainPreview(target.body),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            editTarget = null
-                                            draft = ""
-                                        },
-                                        modifier = Modifier.size(22.dp),
-                                    ) {
-                                        Icon(Icons.Default.Close, contentDescription = "Cancel Edit", modifier = Modifier.size(16.dp))
-                                    }
-                                }
-                            }
-                        }
-                        replyTarget?.takeIf { editTarget == null }?.let { target ->
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Box(
-                                        modifier =
-                                            Modifier
-                                                .width(4.dp)
-                                                .height(30.dp)
-                                                .clip(RoundedCornerShape(2.dp))
-                                                .background(MaterialTheme.colorScheme.primary),
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            target.sender,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = palette.accent,
-                                        )
-                                        Text(
-                                            ChatRichContentFormatter.formatReplyPreview(target),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    IconButton(onClick = { replyTarget = null }, modifier = Modifier.size(22.dp)) {
-                                        Icon(Icons.Default.Close, contentDescription = "Cancel Reply", modifier = Modifier.size(16.dp))
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    // Reply, Edit, and Attachment Processing banners now render connected inside DesktopChatComposer.
                     if (peer == null) {
                         Surface(
                             color = MaterialTheme.colorScheme.surface,
@@ -2113,20 +2031,60 @@ fun DesktopChatsPane(
                     } else {
                         val desktopEnterToSend =
                             remember { container.settingsStorage.getBoolean("desktop_enter_to_send", true) }
-                        DesktopAttachmentProcessingBanner(
-                            state = processingDocument,
-                            palette = palette,
-                            onCancel = {
-                                processingDocument?.job?.cancel()
-                                processingDocument = null
-                            },
-                        )
+                        val desktopProcessingStatus =
+                            processingDocument?.let { doc ->
+                                val hasBytes = doc.copiedBytes > 0L
+                                val progress =
+                                    if (hasBytes && doc.totalBytes > 0L) {
+                                        (doc.copiedBytes.toFloat() / doc.totalBytes.toFloat()).coerceIn(0f, 1f)
+                                    } else {
+                                        null
+                                    }
+                                val detail =
+                                    buildString {
+                                        if (doc.queueCount > 1) {
+                                            append("File ${doc.queueIndex}/${doc.queueCount} • ")
+                                        }
+                                        when {
+                                            hasBytes && doc.totalBytes > 0L ->
+                                                append(
+                                                    "${ChatRichContentFormatter.formatByteSize(doc.copiedBytes)} / ${
+                                                        ChatRichContentFormatter.formatByteSize(doc.totalBytes)
+                                                    }",
+                                                )
+                                            hasBytes ->
+                                                append("${ChatRichContentFormatter.formatByteSize(doc.copiedBytes)} downloaded")
+                                            doc.totalBytes > 0L ->
+                                                append("Waiting for file… (${ChatRichContentFormatter.formatByteSize(doc.totalBytes)})")
+                                            else ->
+                                                append("Waiting for file…")
+                                        }
+                                    }
+                                dev.zophop.core.ui.chat.composer.ComposerProcessingStatus(
+                                    label = doc.fileName.ifBlank { "Preparing file…" },
+                                    detail = detail,
+                                    progress = progress,
+                                    isIndeterminate = progress == null,
+                                    onCancel = {
+                                        processingDocument?.job?.cancel()
+                                        processingDocument = null
+                                    },
+                                )
+                            }
                         DesktopChatComposer(
                             chatId = activeChatId,
                             draft = draft,
                             onDraftChange = { draft = it },
                             palette = palette,
                             scope = scope,
+                            replyTarget = replyTarget,
+                            editTarget = editTarget,
+                            processingStatus = desktopProcessingStatus,
+                            onDismissReply = { replyTarget = null },
+                            onDismissEdit = {
+                                editTarget = null
+                                draft = ""
+                            },
                             enterToSend = desktopEnterToSend,
                             isEditing = editTarget != null,
                             onSendText = {

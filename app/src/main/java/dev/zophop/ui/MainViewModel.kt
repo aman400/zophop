@@ -1270,6 +1270,12 @@ class MainViewModel @Inject constructor(
         return p2pServiceManager.serverStatus.value
     }
 
+    fun switchToFreeP2pPort(suggestedPort: Int? = null) {
+        val currentPort = _uiState.value.p2pListenPort
+        val targetPort = suggestedPort ?: p2pServiceManager.findAvailableP2pPort(currentPort) ?: return
+        updateP2pListenPort(targetPort)
+    }
+
     fun stopP2pMdnsDiscovery() {
         p2pServiceManager.stopMdnsDiscovery()
     }

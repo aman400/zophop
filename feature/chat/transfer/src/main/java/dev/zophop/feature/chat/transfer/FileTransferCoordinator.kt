@@ -395,6 +395,7 @@ class FileTransferCoordinator
                     blockReader = reader,
                     transport = transport,
                 ) { progress ->
+                    if (holder.completed || holder.pausedOrCancelledByUser) return@runSender
                     sawProgress = true
                     currentHealthyMs = System.currentTimeMillis()
                     onHealthy()
@@ -619,6 +620,7 @@ class FileTransferCoordinator
                 }
                 TransferSignalKind.PAUSE -> {
                     val holder = sessions[packet.transferId] ?: return
+                    if (holder.completed) return
                     holder.pausedOrCancelledByUser = true
                     holder.blockWriter?.flushState()
                     releaseCurrentEngine(holder)
@@ -645,6 +647,7 @@ class FileTransferCoordinator
                         bridge.onPeerCancelledInactiveTransfer(senderPeerId, packet)
                         return
                     }
+                    if (holder.completed) return
                     holder.pausedOrCancelledByUser = true
                     releaseCurrentEngine(holder)
                     runCatching { holder.blockWriter?.close() }
@@ -996,6 +999,7 @@ class FileTransferCoordinator
                     },
                     transport = transport,
                 ) { progress ->
+                    if (holder.completed || holder.pausedOrCancelledByUser) return@runReceiver
                     currentHealthyMs = System.currentTimeMillis()
                     onHealthy()
                     if (progress.totalBlocks > 0) {

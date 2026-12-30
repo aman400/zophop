@@ -33,14 +33,6 @@ data class CloudServerInfo(
 )
 
 @Serializable
-data class CloudAuthSessionResponse(
-    @SerialName("user_id") val userId: String,
-    @SerialName("handle") val handle: String = "",
-    @SerialName("session_token") val sessionToken: String,
-    @SerialName("quota_bytes") val quotaBytes: Long = 0L,
-)
-
-@Serializable
 data class CloudEnvelopeResponse(
     @SerialName("user_id") val userId: String = "",
     @SerialName("version") val version: Int = 0,

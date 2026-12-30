@@ -10,6 +10,7 @@ import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatRepository
 import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichContentFormatter
+import dev.zophop.data.ChatTransferState
 import dev.zophop.data.CredentialRepository
 import dev.zophop.data.DecodedChatWire
 import dev.zophop.data.PeerProfileImageStore
@@ -89,6 +90,14 @@ import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 
+enum class P2pListenerState {
+    ACTIVE,
+    TEMPORARY_PAIRING,
+    DISABLED,
+    PORT_CONFLICT,
+    ERROR,
+}
+
 data class P2pServerStatus(
     val isRunning: Boolean = false,
     val port: Int = P2pConstants.DEFAULT_PORT,
@@ -104,6 +113,10 @@ data class P2pServerStatus(
     val relayConnected: Boolean = false,
     val relayUrl: String = "",
     val relayLastError: String = "",
+    val listenerState: P2pListenerState = P2pListenerState.DISABLED,
+    val isAdvertising: Boolean = false,
+    val advertisingError: String = "",
+    val suggestedFreePort: Int? = null,
 )
 
 data class ActivePairingSession(
@@ -414,6 +427,15 @@ class P2pServiceManager
                 }
             }
             serviceScope.launch {
+                mdnsManager.registrationState.collect { regState ->
+                    _serverStatus.value =
+                        _serverStatus.value.copy(
+                            isAdvertising = regState.isAdvertising,
+                            advertisingError = regState.lastErrorMessage,
+                        )
+                }
+            }
+            serviceScope.launch {
                 runCatching { P2pIdentityStore.migrateExistingUsernames(credentialRepository) }
             }
         }
@@ -456,7 +478,13 @@ class P2pServiceManager
                             status: String,
                         ): Int =
                             if (status.equals("READ", ignoreCase = true)) {
-                                chatRepository?.markMessagesAsReadReceipt(messageIds) ?: 0
+                                val repo = chatRepository ?: return 0
+                                val eligibleIds =
+                                    messageIds.filter { id ->
+                                        val msg = repo.getMessageById(id) ?: return@filter false
+                                        ChatTransferState.isMediaTransferComplete(msg)
+                                    }
+                                if (eligibleIds.isEmpty()) 0 else repo.markMessagesAsReadReceipt(eligibleIds)
                             } else {
                                 0
                             }
@@ -669,10 +697,12 @@ class P2pServiceManager
                 )
 
                 val hasPairing = activePairingSession?.let { System.currentTimeMillis() < it.expiresAtMs } == true
+                val hasTriggerWorkflow = hasActiveP2pTriggerWorkflow()
                 val shouldRun =
                     hasPairing ||
                         settings.p2pServerEnabled ||
-                        hasActiveP2pTriggerWorkflow()
+                        hasTriggerWorkflow
+                val isTemporaryPairing = hasPairing && !settings.p2pServerEnabled && !hasTriggerWorkflow
 
                 if (!shouldRun) {
                     stopInternal(identity, endpoints)
@@ -693,6 +723,7 @@ class P2pServiceManager
                         activeServerIdentity = identity
                         mdnsManager.register(identity, endpoints.vpnEndpoint, endpoints.lanEndpoint)
                         mdnsManager.ensureDiscoveryStarted(identity.peerId)
+                        val regState = mdnsManager.registrationState.value
                         _serverStatus.value =
                             mergeRelayState(
                                 P2pServerStatus(
@@ -705,11 +736,28 @@ class P2pServiceManager
                                     networkMode = identity.networkMode,
                                     vpnEndpoint = endpoints.vpnEndpoint,
                                     lanEndpoint = endpoints.lanEndpoint,
+                                    listenerState =
+                                        if (isTemporaryPairing) {
+                                            P2pListenerState.TEMPORARY_PAIRING
+                                        } else {
+                                            P2pListenerState.ACTIVE
+                                        },
+                                    isAdvertising = regState.isAdvertising,
+                                    advertisingError = regState.lastErrorMessage,
                                 ),
                             )
                         scheduleHelloIfEndpointsChanged(endpoints, force = !wasRunning)
                     } catch (e: IOException) {
                         Log.w(TAG, "Failed to start P2P TLS server: ${e.message}")
+                        mdnsManager.unregister()
+                        val isPortConflict = isPortConflictError(e)
+                        val suggestedPort = if (isPortConflict) findAvailableP2pPort(identity.listenPort) else null
+                        val friendlyError =
+                            if (isPortConflict) {
+                                "Port ${identity.listenPort} is already in use."
+                            } else {
+                                e.message ?: "Failed to bind P2P TLS port ${identity.listenPort}"
+                            }
                         _serverStatus.value =
                             mergeRelayState(
                                 P2pServerStatus(
@@ -722,13 +770,23 @@ class P2pServiceManager
                                     networkMode = identity.networkMode,
                                     vpnEndpoint = endpoints.vpnEndpoint,
                                     lanEndpoint = endpoints.lanEndpoint,
-                                    lastError = e.message ?: "Failed to bind P2P TLS port ${identity.listenPort}",
+                                    lastError = friendlyError,
+                                    listenerState =
+                                        if (isPortConflict) {
+                                            P2pListenerState.PORT_CONFLICT
+                                        } else {
+                                            P2pListenerState.ERROR
+                                        },
+                                    isAdvertising = false,
+                                    advertisingError = "",
+                                    suggestedFreePort = suggestedPort,
                                 ),
                             )
                     }
                 } else {
                     mdnsManager.register(identity, endpoints.vpnEndpoint, endpoints.lanEndpoint)
                     mdnsManager.ensureDiscoveryStarted(identity.peerId)
+                    val regState = mdnsManager.registrationState.value
                     _serverStatus.value =
                         _serverStatus.value.copy(
                             isRunning = true,
@@ -741,6 +799,15 @@ class P2pServiceManager
                             vpnEndpoint = endpoints.vpnEndpoint,
                             lanEndpoint = endpoints.lanEndpoint,
                             lastError = "",
+                            listenerState =
+                                if (isTemporaryPairing) {
+                                    P2pListenerState.TEMPORARY_PAIRING
+                                } else {
+                                    P2pListenerState.ACTIVE
+                                },
+                            isAdvertising = regState.isAdvertising,
+                            advertisingError = regState.lastErrorMessage,
+                            suggestedFreePort = null,
                         )
                     scheduleHelloIfEndpointsChanged(endpoints, force = false)
                 }
@@ -755,7 +822,14 @@ class P2pServiceManager
                     tlsServer.stop()
                     relayClient.disconnect()
                     activeServerIdentity = null
-                    _serverStatus.value = _serverStatus.value.copy(isRunning = false)
+                    _serverStatus.value =
+                        _serverStatus.value.copy(
+                            isRunning = false,
+                            listenerState = P2pListenerState.DISABLED,
+                            isAdvertising = false,
+                            advertisingError = "",
+                            suggestedFreePort = null,
+                        )
                 }
             }
         }
@@ -780,8 +854,37 @@ class P2pServiceManager
                         networkMode = identity.networkMode,
                         vpnEndpoint = endpoints.vpnEndpoint,
                         lanEndpoint = endpoints.lanEndpoint,
+                        listenerState = P2pListenerState.DISABLED,
+                        isAdvertising = false,
                     ),
                 )
+        }
+
+        fun findAvailableP2pPort(preferredPort: Int): Int? {
+            val start = (preferredPort + 1).coerceIn(P2pConstants.MIN_PORT, P2pConstants.MAX_PORT)
+            val end = (preferredPort + 10).coerceAtMost(P2pConstants.MAX_PORT)
+            for (candidate in start..end) {
+                val free =
+                    runCatching {
+                        java.net.ServerSocket().use { socket ->
+                            socket.reuseAddress = true
+                            socket.bind(java.net.InetSocketAddress(candidate))
+                            true
+                        }
+                    }.getOrDefault(false)
+                if (free) return candidate
+            }
+            return runCatching {
+                java.net.ServerSocket(0).use { it.localPort }
+            }.getOrNull()?.takeIf { it in P2pConstants.MIN_PORT..P2pConstants.MAX_PORT }
+        }
+
+        private fun isPortConflictError(e: IOException): Boolean {
+            if (e is java.net.BindException) return true
+            val msg = e.message.orEmpty().lowercase()
+            return msg.contains("eaddrinuse") ||
+                msg.contains("address already in use") ||
+                msg.contains("port is already in use")
         }
 
         private fun mergeRelayState(base: P2pServerStatus): P2pServerStatus {
@@ -1677,6 +1780,11 @@ class P2pServiceManager
 
         suspend fun sendReadReceiptsForChat(chatId: String) =
             chatSyncCoordinator.sendReadReceiptsForChat(chatId)
+
+        suspend fun sendReadReceiptForMessage(
+            peerId: String,
+            messageId: String,
+        ) = chatSyncCoordinator.sendReadReceiptForMessage(peerId, messageId)
 
         suspend fun sendReplyFromNotification(
             chatId: String,

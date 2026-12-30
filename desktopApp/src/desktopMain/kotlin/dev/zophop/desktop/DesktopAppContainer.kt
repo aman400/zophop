@@ -561,12 +561,17 @@ class DesktopAppContainer(
             val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
             _localIdentity.value = identity
             val settings = settingsRepository.getSettings()
-            val hasPeers = P2pIdentityStore.getAllPeers(credentialRepository).isNotEmpty()
-            if (settings.p2pServerEnabled || hasPeers) {
-                val port = p2pServer.start(identity, settings.p2pListenPort)
-                _serverPort.value = port
-                registerMdnsForIdentity(identity, port)
+            if (settings.p2pServerEnabled) {
+                try {
+                    val port = p2pServer.start(identity, settings.p2pListenPort)
+                    _serverPort.value = port
+                    registerMdnsForIdentity(identity, port)
+                } catch (_: java.io.IOException) {
+                    _serverPort.value = 0
+                    registerMdnsForIdentity(identity, 0)
+                }
             } else {
+                _serverPort.value = 0
                 registerMdnsForIdentity(identity, 0)
             }
             configureRelayFromSettings()

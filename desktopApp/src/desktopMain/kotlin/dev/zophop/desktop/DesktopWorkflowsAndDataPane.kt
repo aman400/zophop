@@ -26,7 +26,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DataObject
 import androidx.compose.material.icons.filled.Email
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Http
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LocationOn
@@ -45,23 +44,16 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
-import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,129 +69,6 @@ import androidx.compose.ui.unit.sp
 import dev.zophop.domain.model.CredentialType
 import dev.zophop.domain.model.NodeType
 import dev.zophop.domain.model.PreconditionType
-
-private const val TAB_WORKFLOWS = 0
-private const val TAB_PRECONDITIONS = 1
-private const val TAB_LOGS = 2
-
-@Composable
-fun DesktopAutomationHubPane(container: DesktopAppContainer) {
-    var subTab by remember { mutableIntStateOf(TAB_WORKFLOWS) }
-    var logsFilterWorkflowId by remember { mutableStateOf<String?>(null) }
-
-    val workflows by container.workflowRepository.getAllWorkflowsFlow().collectAsState(emptyList())
-    val preconditions by container.preconditionRepository.getAllPreconditionsFlow().collectAsState(emptyList())
-    val logs by container.workflowRepository.getRecentExecutionLogsFlow(100).collectAsState(emptyList())
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        AutomationIconTile(
-                            icon = Icons.Default.AccountTree,
-                            enabled = true,
-                            sizeDp = 34,
-                        )
-                        Column {
-                            Text(
-                                text = "Workflows",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            val activeWfCount = workflows.count { it.isEnabled }
-                            val activePcCount = preconditions.count { it.isEnabled }
-                            Text(
-                                text = "$activeWfCount/${workflows.size} workflows active • " +
-                                    "$activePcCount/${preconditions.size} preconditions enabled",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-
-                PrimaryTabRow(
-                    selectedTabIndex = subTab,
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    contentColor = MaterialTheme.colorScheme.primary,
-                    divider = { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant) },
-                ) {
-                    HubTab(
-                        selected = subTab == TAB_WORKFLOWS,
-                        icon = Icons.Default.AccountTree,
-                        label = "Workflows",
-                        count = workflows.size,
-                        onClick = { subTab = TAB_WORKFLOWS },
-                    )
-                    HubTab(
-                        selected = subTab == TAB_PRECONDITIONS,
-                        icon = Icons.Default.Shield,
-                        label = "Preconditions",
-                        count = preconditions.size,
-                        onClick = { subTab = TAB_PRECONDITIONS },
-                    )
-                    HubTab(
-                        selected = subTab == TAB_LOGS,
-                        icon = Icons.Default.History,
-                        label = "Logs",
-                        count = logs.size,
-                        onClick = {
-                            logsFilterWorkflowId = null
-                            subTab = TAB_LOGS
-                        },
-                    )
-                }
-            }
-        }
-
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            when (subTab) {
-                TAB_WORKFLOWS ->
-                    WorkflowsCrudSection(
-                        container = container,
-                        workflows = workflows,
-                        preconditions = preconditions,
-                        logs = logs,
-                        onOpenLogsForWorkflow = { workflowId ->
-                            logsFilterWorkflowId = workflowId
-                            subTab = TAB_LOGS
-                        },
-                    )
-                TAB_PRECONDITIONS ->
-                    PreconditionsCrudSection(
-                        container = container,
-                        preconditions = preconditions,
-                        workflows = workflows,
-                    )
-                TAB_LOGS ->
-                    Box(modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 16.dp)) {
-                        ExecutionLogsSection(
-                            container = container,
-                            logs = logs,
-                            workflows = workflows,
-                            initialWorkflowFilterId = logsFilterWorkflowId,
-                            onClearWorkflowFilter = { logsFilterWorkflowId = null },
-                        )
-                    }
-            }
-        }
-    }
-}
 
 @Composable
 internal fun DesktopSplitScreenLayout(
@@ -240,63 +109,6 @@ internal fun DesktopDetailPlaceholder(
             onAction = onAction,
         )
     }
-}
-
-@Composable
-private fun HubTab(
-    selected: Boolean,
-    icon: ImageVector,
-    label: String,
-    count: Int,
-    onClick: () -> Unit,
-) {
-    Tab(
-        selected = selected,
-        onClick = onClick,
-        text = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = label,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (count > 0) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color =
-                            if (selected) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHighest
-                            },
-                    ) {
-                        Text(
-                            text = count.toString(),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color =
-                                if (selected) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                        )
-                    }
-                }
-            }
-        },
-    )
 }
 
 @Composable

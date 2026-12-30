@@ -14,8 +14,6 @@ private const val STREAM_ALGORITHM = "AES/GCM/NoPadding"
 private const val STREAM_GCM_TAG_LENGTH = 128
 private const val STREAM_GCM_IV_LENGTH = 12
 
-internal fun DatabaseEncryption.isTestRuntime(): Boolean = isJvmTestRuntime()
-
 internal fun DatabaseEncryption.getOrInitSecretKey(
     hasKeyStore: Boolean = PlatformKeyStore.defaultHasKeyStore(),
     isTestEnv: Boolean = isJvmTestRuntime(),

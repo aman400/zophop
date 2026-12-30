@@ -26,6 +26,7 @@ import android.os.CancellationSignal
 import android.os.Environment
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.storage.StorageManager
 import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -541,8 +542,7 @@ object ChatAttachmentHelper {
                 ctx.ensureActive()
                 val resolver = context.contentResolver
                 val (displayName, reportedSize) = queryDisplayNameAndSize(context, uri)
-                val freeSpace = context.filesDir.usableSpace
-                if (reportedSize > 0L && freeSpace in 1L until (reportedSize + ChatRichLimits.MIN_FREE_DISK_MARGIN_BYTES)) {
+                if (!ensureStorageSpaceAvailable(context, reportedSize)) {
                     return@withContext AttachmentPrepResult.Failure(
                         "Not enough free storage space for this file (${ChatRichContentFormatter.formatByteSize(reportedSize)})",
                     )
@@ -559,8 +559,16 @@ object ChatAttachmentHelper {
                 if (reportedSize in 1L..ChatRichLimits.MAX_INLINE_TRANSFER_BYTES.toLong()) {
                     val bytes =
                         resolver.openInputStream(uri)?.use { input ->
-                            readSmallAttachmentBytes(input)
+                            readSmallAttachmentBytes(
+                                input = input,
+                                expectedBytes = reportedSize,
+                                onProgress = onProgress,
+                                isCancelled = { !ctx.isActive },
+                            )
                         } ?: return@withContext AttachmentPrepResult.Failure("Unable to read selected file")
+                    if (!ctx.isActive) {
+                        throw CancellationException("File preparation cancelled")
+                    }
                     if (bytes.isEmpty()) {
                         return@withContext AttachmentPrepResult.Failure("Selected file is empty")
                     }
@@ -615,7 +623,7 @@ object ChatAttachmentHelper {
                 savedMediaId = mediaId
 
                 val pdfMeta =
-                    if (isPdfMimeOrName(mimeType, safeName)) {
+                    if (isPdfMimeOrName(mimeType, safeName) && isLikelyLocalUri(uri)) {
                         extractPdfPreviewFromUri(context, uri)
                     } else {
                         PdfAttachmentMetadata()
@@ -658,19 +666,73 @@ object ChatAttachmentHelper {
             }
         }
 
-    private fun readSmallAttachmentBytes(input: java.io.InputStream): ByteArray? {
+    private fun readSmallAttachmentBytes(
+        input: java.io.InputStream,
+        expectedBytes: Long = 0L,
+        onProgress: ((copiedBytes: Long, totalBytes: Long) -> Unit)? = null,
+        isCancelled: (() -> Boolean)? = null,
+    ): ByteArray? {
         val maxBytes = ChatRichLimits.MAX_INLINE_TRANSFER_BYTES.toLong()
         val out = ByteArrayOutputStream()
         val buf = ByteArray(DEFAULT_BUFFER_SIZE)
         var total = 0L
-        while (true) {
-            val read = input.read(buf)
-            if (read < 0) break
+        var lastEmitNs = 0L
+        var aborted = isCancelled?.invoke() == true
+        var read = if (aborted) -1 else input.read(buf)
+        while (!aborted && read >= 0) {
             total += read
-            if (total > maxBytes) return null
-            out.write(buf, 0, read)
+            if (total > maxBytes) {
+                aborted = true
+            } else {
+                out.write(buf, 0, read)
+                val now = System.nanoTime()
+                if (onProgress != null && (lastEmitNs == 0L || (now - lastEmitNs) >= 60_000_000L)) {
+                    lastEmitNs = now
+                    onProgress(total, expectedBytes)
+                }
+                aborted = isCancelled?.invoke() == true
+                if (!aborted) read = input.read(buf)
+            }
         }
-        return out.toByteArray()
+        return if (aborted) null else out.toByteArray()
+    }
+
+    private fun ensureStorageSpaceAvailable(
+        context: Context,
+        requiredBytes: Long,
+    ): Boolean {
+        if (requiredBytes <= 0L) return true
+        val neededBytes = requiredBytes + ChatRichLimits.MIN_FREE_DISK_MARGIN_BYTES
+        val usableBytes = context.filesDir.usableSpace
+        val hasEnoughUsable = usableBytes == 0L || usableBytes >= neededBytes
+        if (hasEnoughUsable) return true
+        val allocated =
+            runCatching {
+                val storageManager = context.getSystemService(StorageManager::class.java) ?: return@runCatching false
+                val volumeUuid = storageManager.getUuidForPath(context.filesDir)
+                val allocatableBytes = storageManager.getAllocatableBytes(volumeUuid)
+                if (allocatableBytes >= neededBytes) {
+                    storageManager.allocateBytes(volumeUuid, neededBytes)
+                    true
+                } else {
+                    false
+                }
+            }.getOrDefault(false)
+        return allocated
+    }
+
+    private fun isLikelyLocalUri(uri: Uri): Boolean {
+        val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
+        val authority = uri.authority?.lowercase(Locale.ROOT).orEmpty()
+        return when (scheme) {
+            "file", "android.resource" -> true
+            "content" ->
+                authority == "media" ||
+                    authority == "com.android.externalstorage.documents" ||
+                    authority == "com.android.providers.downloads.documents" ||
+                    authority == "com.android.providers.media.documents"
+            else -> false
+        }
     }
 
     suspend fun prepareVideoFromUri(
@@ -686,8 +748,7 @@ object ChatAttachmentHelper {
                 ctx.ensureActive()
                 val resolver = context.contentResolver
                 val (displayName, reportedSize) = queryDisplayNameAndSize(context, uri)
-                val freeSpace = context.filesDir.usableSpace
-                if (reportedSize > 0L && freeSpace in 1L until (reportedSize + ChatRichLimits.MIN_FREE_DISK_MARGIN_BYTES)) {
+                if (!ensureStorageSpaceAvailable(context, reportedSize)) {
                     return@withContext AttachmentPrepResult.Failure(
                         "Not enough free storage space for this video (${ChatRichContentFormatter.formatByteSize(reportedSize)})",
                     )
@@ -729,7 +790,12 @@ object ChatAttachmentHelper {
                 }
                 savedMediaId = mediaId
 
-                val videoMeta = extractVideoMetadata(context, uri)
+                val videoMeta =
+                    if (isLikelyLocalUri(uri)) {
+                        extractVideoMetadata(context, uri)
+                    } else {
+                        VideoAttachmentMetadata()
+                    }
                 ctx.ensureActive()
                 val payload =
                     ChatRichPayload(

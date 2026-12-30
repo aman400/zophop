@@ -111,6 +111,7 @@ fun NewChatDevicesRoute(
     onSelectDevice: (ConnectedChatDevice) -> Unit,
     onOpenPairing: () -> Unit = {},
     onOpenChatSettings: () -> Unit = {},
+    listenerBanner: (@Composable () -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     val connectedDevices by chatsViewModel.connectedChatDevices.collectAsState()
@@ -139,6 +140,7 @@ fun NewChatDevicesRoute(
         },
         onOpenPairing = onOpenPairing,
         onOpenChatSettings = onOpenChatSettings,
+        listenerBanner = listenerBanner,
         onBack = onBack,
     )
 }

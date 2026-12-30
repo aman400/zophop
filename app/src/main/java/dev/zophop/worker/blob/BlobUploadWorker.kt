@@ -13,6 +13,7 @@ import dev.zophop.data.ChatMediaStore
 import dev.zophop.data.ChatRepository
 import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichLimits
+import dev.zophop.data.ChatTransferState
 import dev.zophop.data.CredentialRepository
 import dev.zophop.data.DatabaseEncryption
 import dev.zophop.domain.model.CredentialType
@@ -881,6 +882,11 @@ class BlobUploadWorker
             if (messageId.isBlank()) return
             val existing = chatRepository.getMessageById(messageId)
             val payload = existing?.let { ChatRichContentCodec.parsePayload(it.payloadJson) }
+            if (payload != null &&
+                ChatTransferState.normalizeStatus(payload.transferStatus) in ChatTransferState.COMPLETED_STATUSES
+            ) {
+                return
+            }
             if (payload != null) {
                 val updated = payload.copy(transferStatus = "FAILED")
                 chatRepository.updateMessagePayloadJson(messageId, ChatRichContentCodec.encodePayload(updated))

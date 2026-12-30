@@ -330,14 +330,6 @@ internal data class DesktopBackupPayload(
 )
 
 @Serializable
-internal data class DesktopBackupManifest(
-    val version: Int = 1,
-    val payloadObjectKey: String,
-    val createdAtMs: Long,
-    val messageCount: Int,
-)
-
-@Serializable
 internal data class DesktopCloudSnapshotManifest(
     val snapshotId: String,
     val createdAt: Long,

@@ -53,10 +53,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.zophop.core.ui.components.P2pListenerStatusBanner
 import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.CredentialType
 import dev.zophop.p2p.ActivePairingSession
-import dev.zophop.p2p.P2pServerStatus
 import dev.zophop.plugin.p2p.DiscoveredMdnsPeer
 import dev.zophop.plugin.p2p.P2pPairingPayload
 import dev.zophop.plugin.p2p.P2pPeerConfig
@@ -289,6 +289,38 @@ fun P2pPairingBottomSheet(
                                     .padding(20.dp),
                         )
                     } else {
+                        var isListenerActionBusy by remember { mutableStateOf(false) }
+                        val pairingScope = rememberCoroutineScope()
+                        P2pListenerStatusBanner(
+                            model = serverStatus.toBannerModel(isBusy = isListenerActionBusy),
+                            isScanOnlyContext = selectedMode == PAIRING_MODE_CONNECT,
+                            onEnable = {
+                                viewModel.toggleP2pServerEnabled(true)
+                                statusMessage = "Enabling P2P listener..."
+                            },
+                            onUseFreePort = { freePort ->
+                                viewModel.switchToFreeP2pPort(freePort)
+                                statusMessage = "Switched P2P listener to port $freePort"
+                            },
+                            onRetry = {
+                                pairingScope.launch {
+                                    isListenerActionBusy = true
+                                    errorMessage = null
+                                    val updated = viewModel.retryP2pListener()
+                                    isListenerActionBusy = false
+                                    if (updated.isRunning) {
+                                        statusMessage = "Listener active on port ${updated.port}"
+                                    } else {
+                                        errorMessage =
+                                            updated.lastError.ifBlank {
+                                                "Could not start listener on port ${updated.port}"
+                                            }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+
                         PairingModeToggleBar(
                             selectedMode = selectedMode,
                             onSelectMode = { mode ->
@@ -344,7 +376,6 @@ fun P2pPairingBottomSheet(
                                     MyQrModeContentHost(
                                         viewModel = viewModel,
                                         session = pairingSession,
-                                        serverStatus = serverStatus,
                                         customVpnEndpoint = customVpnEndpoint,
                                         onCustomVpnEndpointChange = { customVpnEndpoint = it },
                                         onSessionUpdated = { pairingSession = it },
@@ -651,7 +682,6 @@ private fun ConnectModeContentHost(
 private fun MyQrModeContentHost(
     viewModel: MainViewModel,
     session: ActivePairingSession?,
-    serverStatus: P2pServerStatus,
     customVpnEndpoint: String,
     onCustomVpnEndpointChange: (String) -> Unit,
     onSessionUpdated: (ActivePairingSession?) -> Unit,
@@ -663,7 +693,6 @@ private fun MyQrModeContentHost(
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     var isRegeneratingQr by remember { mutableStateOf(false) }
-    var isRetryingListener by remember { mutableStateOf(false) }
     var uriCopied by remember { mutableStateOf(false) }
 
     LaunchedEffect(uriCopied) {
@@ -675,11 +704,9 @@ private fun MyQrModeContentHost(
 
     MyQrAndPinContent(
         session = session,
-        serverStatus = serverStatus,
         customVpnEndpoint = customVpnEndpoint,
         uriCopied = uriCopied,
         isRegenerating = isRegeneratingQr,
-        isRetryingListener = isRetryingListener,
         onCustomVpnEndpointChange = onCustomVpnEndpointChange,
         onApplyVpnOverride = {
             scope.launch {
@@ -711,23 +738,6 @@ private fun MyQrModeContentHost(
                 onSessionUpdated(viewModel.createP2pPairingSession(customVpnEndpoint))
                 isRegeneratingQr = false
                 onStatusChange("Generated fresh QR & 6-digit PIN")
-            }
-        },
-        onRetryListener = {
-            scope.launch {
-                isRetryingListener = true
-                onErrorChange(null)
-                val updatedStatus = viewModel.retryP2pListener()
-                isRetryingListener = false
-                if (updatedStatus.isRunning) {
-                    onStatusChange("Listener active on port ${updatedStatus.port}")
-                } else {
-                    onErrorChange(
-                        updatedStatus.lastError.ifBlank {
-                            "Could not start listener on port ${updatedStatus.port}"
-                        },
-                    )
-                }
             }
         },
     )

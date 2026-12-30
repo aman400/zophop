@@ -100,7 +100,6 @@ class DesktopCompanionClient(
 
     private val _activeMirrorCall = MutableStateFlow<CompanionCallEventPacket?>(null)
     val activeMirrorCall: StateFlow<CompanionCallEventPacket?> = _activeMirrorCall.asStateFlow()
-    internal val mutableActiveMirrorCall: MutableStateFlow<CompanionCallEventPacket?> get() = _activeMirrorCall
 
     @Volatile
     internal var mirrorCallAutoClearJob: Job? = null

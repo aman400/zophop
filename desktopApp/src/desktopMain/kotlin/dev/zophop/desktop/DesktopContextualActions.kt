@@ -118,7 +118,6 @@ object DesktopContextualActionEngine {
         Regex("""(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}+@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}""")
     internal val PHONE_REGEX =
         Regex("""(?<![\w.@:/])(?:\+\d[\d\s().-]{5,18}\d|\(?\d{2,5}\)?[\s.-]\d{2,5}(?:[\s.-]\d{2,6}){1,4}|[1-9]\d{9})(?![\w.@:/])""")
-    internal val INLINE_CODE_REGEX = Regex("""`([^`\n]+)`""")
 
     private val COORD_REGEX =
         Regex(

@@ -58,6 +58,7 @@ import java.awt.datatransfer.StringSelection
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.time.Duration.Companion.milliseconds
 
 private enum class NotificationHistoryFilter(
     val label: String
@@ -80,7 +81,7 @@ fun DesktopNotificationHistoryPane(
 
     LaunchedEffect(copiedFeedbackId) {
         if (copiedFeedbackId != null) {
-            delay(1800)
+            delay(1800.milliseconds)
             copiedFeedbackId = null
         }
     }

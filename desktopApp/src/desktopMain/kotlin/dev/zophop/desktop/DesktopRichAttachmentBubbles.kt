@@ -40,7 +40,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -67,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.zophop.core.ui.components.WavyLinearProgressIndicator
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatRichPayload
@@ -221,52 +221,17 @@ internal fun DesktopFileBubbleContent(
                         Text(metaLabel, style = MaterialTheme.typography.labelSmall, color = metaColor)
                     }
                     if (canDownloadInP2p) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            when {
-                                isDownloading -> {
-                                    IconButton(
-                                        onClick = { container.pauseBlobDownload(message) },
-                                        modifier = Modifier.size(30.dp),
-                                    ) {
-                                        Icon(Icons.Default.Pause, contentDescription = "Pause download", tint = accentColor, modifier = Modifier.size(18.dp))
-                                    }
-                                    IconButton(
-                                        onClick = { container.cancelBlobDownload(message) },
-                                        modifier = Modifier.size(30.dp),
-                                    ) {
-                                        Icon(Icons.Default.Close, contentDescription = "Cancel download", tint = metaColor, modifier = Modifier.size(18.dp))
-                                    }
-                                }
-                                isPaused -> {
-                                    IconButton(
-                                        onClick = { container.startBlobDownload(message) },
-                                        modifier = Modifier.size(30.dp),
-                                    ) {
-                                        Icon(Icons.Default.PlayArrow, contentDescription = "Resume download", tint = accentColor, modifier = Modifier.size(18.dp))
-                                    }
-                                    IconButton(
-                                        onClick = { container.cancelBlobDownload(message) },
-                                        modifier = Modifier.size(30.dp),
-                                    ) {
-                                        Icon(Icons.Default.Close, contentDescription = "Cancel download", tint = metaColor, modifier = Modifier.size(18.dp))
-                                    }
-                                }
-                                else -> {
-                                    IconButton(
-                                        onClick = { container.startBlobDownload(message) },
-                                        modifier = Modifier.size(30.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Download,
-                                            contentDescription = if (isCancelled || isFailed) "Retry download" else "Download file",
-                                            tint = accentColor,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-                                }
+                        if (!isDownloading && !isPaused) {
+                            IconButton(
+                                onClick = { container.startBlobDownload(message) },
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.Download,
+                                    contentDescription = if (isCancelled || isFailed) "Retry download" else "Download file",
+                                    tint = accentColor,
+                                    modifier = Modifier.size(18.dp),
+                                )
                             }
                         }
                     } else {
@@ -279,12 +244,59 @@ internal fun DesktopFileBubbleContent(
                     }
                 }
                 if (isDownloading || isPaused) {
-                    LinearProgressIndicator(
-                        progress = { (pct / 100f).coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth().height(2.dp),
-                        color = accentColor,
-                        trackColor = metaColor.copy(alpha = 0.22f),
-                    )
+                    val isScrolling = LocalDesktopListScrolling.current
+                    val transferLabel =
+                        when {
+                            isPaused && pct > 0 -> "Paused • $pct%"
+                            isPaused -> "Paused"
+                            pct > 0 -> "$pct%"
+                            else -> "Starting..."
+                        }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        WavyLinearProgressIndicator(
+                            progress = if (pct > 0) ({ (pct / 100f).coerceIn(0f, 1f) }) else null,
+                            color = accentColor,
+                            trackColor = metaColor.copy(alpha = 0.22f),
+                            strokeWidth = 2.5.dp,
+                            amplitude = 2.dp,
+                            wavelength = 16.dp,
+                            animate = !isPaused && !isScrolling,
+                            modifier = Modifier.weight(1f).widthIn(min = 48.dp),
+                        )
+                        Text(
+                            text = transferLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.SemiBold,
+                            color = accentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (isDownloading) {
+                            IconButton(
+                                onClick = { container.pauseBlobDownload(message) },
+                                modifier = Modifier.size(26.dp),
+                            ) {
+                                Icon(Icons.Default.Pause, contentDescription = "Pause download", tint = accentColor, modifier = Modifier.size(16.dp))
+                            }
+                        } else {
+                            IconButton(
+                                onClick = { container.startBlobDownload(message) },
+                                modifier = Modifier.size(26.dp),
+                            ) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = "Resume download", tint = accentColor, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                        IconButton(
+                            onClick = { container.cancelBlobDownload(message) },
+                            modifier = Modifier.size(26.dp),
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Cancel download", tint = metaColor, modifier = Modifier.size(16.dp))
+                        }
+                    }
                 }
             }
         }

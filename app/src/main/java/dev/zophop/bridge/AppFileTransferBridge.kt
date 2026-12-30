@@ -11,6 +11,7 @@ import dev.zophop.data.ChatRepository
 import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichLimits
 import dev.zophop.data.ChatRichPayload
+import dev.zophop.data.ChatTransferState
 import dev.zophop.data.SettingsRepository
 import dev.zophop.domain.engine.executors.ChatNotificationHelper
 import dev.zophop.domain.engine.executors.ChatNotifyMode
@@ -24,6 +25,8 @@ import dev.zophop.feature.chat.transfer.TransferSignalPacket
 import dev.zophop.feature.chat.transfer.TransferUiStateUpdate
 import dev.zophop.p2p.P2pServiceManager
 import dev.zophop.plugin.p2p.P2pConstants
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.Locale
@@ -43,6 +46,7 @@ class AppFileTransferBridge
         private val coordinatorProvider: Provider<FileTransferCoordinator>,
     ) : FileTransferBridge {
         private val appContext = context.applicationContext ?: context
+        private val stateUpdateMutex = Mutex()
 
         init {
             p2pServiceManager.setInboundFileTransferSignalListener { inbound ->
@@ -243,45 +247,61 @@ class AppFileTransferBridge
         }
 
         override suspend fun updateTransferState(update: TransferUiStateUpdate) {
-            val existingMsg = chatRepository.getMessageById(update.messageId) ?: return
-            val existingPayload =
-                ChatRichContentCodec.parsePayload(existingMsg.payloadJson)
-                    ?: ChatRichPayload(mediaId = update.mediaId)
-            val resolvedTotalBlocks =
-                if (update.totalBlocks > 0) update.totalBlocks else existingPayload.totalChunks
-            val resolvedCompletedBlocks =
-                when {
-                    update.status == "CANCELLED" -> 0
-                    update.status == "COMPLETED" ->
-                        if (update.completedBlocks > 0) {
-                            update.completedBlocks
-                        } else {
-                            maxOf(resolvedTotalBlocks, existingPayload.completedChunks)
-                        }
-                    update.completedBlocks > 0 -> update.completedBlocks
-                    else -> existingPayload.completedChunks
+            stateUpdateMutex.withLock {
+                val existingMsg = chatRepository.getMessageById(update.messageId) ?: return
+                val existingPayload =
+                    ChatRichContentCodec.parsePayload(existingMsg.payloadJson)
+                        ?: ChatRichPayload(mediaId = update.mediaId)
+                val existingStatus = ChatTransferState.normalizeStatus(existingPayload.transferStatus)
+                val incomingStatus = ChatTransferState.normalizeStatus(update.status)
+                val isAlreadyCompleted = existingStatus in ChatTransferState.COMPLETED_STATUSES
+                val incomingIsCompleted = incomingStatus in ChatTransferState.COMPLETED_STATUSES
+                if (isAlreadyCompleted && !incomingIsCompleted) {
+                    return
                 }
-            val resolvedBytesTransferred =
-                when {
-                    update.status == "CANCELLED" -> 0L
-                    update.status == "COMPLETED" && update.totalBytes > 0L -> update.totalBytes
-                    update.bytesTransferred > 0L -> update.bytesTransferred
-                    else -> existingPayload.bytesTransferred
-                }
-            val updatedPayload =
-                existingPayload.copy(
-                    transferStatus = update.status,
-                    transferId = update.transferId.ifBlank { existingPayload.transferId },
-                    transferMode = "P2P_WEBRTC",
-                    bytesTransferred = resolvedBytesTransferred,
-                    completedChunks = resolvedCompletedBlocks,
-                    totalChunks = resolvedTotalBlocks,
+                val resolvedTotalBlocks =
+                    if (update.totalBlocks > 0) update.totalBlocks else existingPayload.totalChunks
+                val resolvedCompletedBlocks =
+                    when {
+                        update.status == "CANCELLED" -> 0
+                        update.status == "COMPLETED" ->
+                            if (update.completedBlocks > 0) {
+                                update.completedBlocks
+                            } else {
+                                maxOf(resolvedTotalBlocks, existingPayload.completedChunks)
+                            }
+                        update.completedBlocks > 0 -> update.completedBlocks
+                        else -> existingPayload.completedChunks
+                    }
+                val resolvedBytesTransferred =
+                    when {
+                        update.status == "CANCELLED" -> 0L
+                        update.status == "COMPLETED" && update.totalBytes > 0L -> update.totalBytes
+                        update.bytesTransferred > 0L -> update.bytesTransferred
+                        else -> existingPayload.bytesTransferred
+                    }
+                val updatedPayload =
+                    existingPayload.copy(
+                        transferStatus = update.status,
+                        transferId = update.transferId.ifBlank { existingPayload.transferId },
+                        transferMode = "P2P_WEBRTC",
+                        bytesTransferred = resolvedBytesTransferred,
+                        completedChunks = resolvedCompletedBlocks,
+                        totalChunks = resolvedTotalBlocks,
+                    )
+                chatRepository.updateMessagePayloadJson(
+                    messageId = existingMsg.id,
+                    payloadJson = ChatRichContentCodec.encodePayload(updatedPayload),
                 )
-            chatRepository.updateMessagePayloadJson(
-                messageId = existingMsg.id,
-                payloadJson = ChatRichContentCodec.encodePayload(updatedPayload),
-            )
+                applyQueueUpdateForTransferState(existingMsg, updatedPayload, update)
+            }
+        }
 
+        private suspend fun applyQueueUpdateForTransferState(
+            existingMsg: ChatMessageEntity,
+            updatedPayload: ChatRichPayload,
+            update: TransferUiStateUpdate,
+        ) {
             when (update.status) {
                 "COMPLETED" -> {
                     val shouldUpdateStatus =
@@ -298,6 +318,14 @@ class AppFileTransferBridge
                         )
                     }
                     if (!update.isSender) {
+                        if (existingMsg.isRead && existingMsg.targetPeerId.isNotBlank()) {
+                            runCatching {
+                                p2pServiceManager.sendReadReceiptForMessage(
+                                    peerId = existingMsg.targetPeerId,
+                                    messageId = existingMsg.id,
+                                )
+                            }
+                        }
                         runCatching {
                             dev.zophop.worker.immich.ImmichUploadScheduler.enqueueAutoSaveIfEnabled(
                                 context = appContext,
@@ -373,6 +401,14 @@ class AppFileTransferBridge
                         )
                     }
                     if (!update.isSender) {
+                        if (existingMsg.isRead && existingMsg.targetPeerId.isNotBlank()) {
+                            runCatching {
+                                p2pServiceManager.sendReadReceiptForMessage(
+                                    peerId = existingMsg.targetPeerId,
+                                    messageId = existingMsg.id,
+                                )
+                            }
+                        }
                         runCatching {
                             dev.zophop.worker.immich.ImmichUploadScheduler.enqueueAutoSaveIfEnabled(
                                 context = appContext,
@@ -407,8 +443,8 @@ class AppFileTransferBridge
             val existingPayload = ChatRichContentCodec.parsePayload(msg.payloadJson)
             val alreadyDone =
                 existingPayload != null &&
-                    dev.zophop.data.ChatTransferState.normalizeStatus(existingPayload.transferStatus) in
-                    dev.zophop.data.ChatTransferState.COMPLETED_STATUSES &&
+                    ChatTransferState.normalizeStatus(existingPayload.transferStatus) in
+                    ChatTransferState.COMPLETED_STATUSES &&
                     ChatMediaStore.hasMedia(appContext, existingPayload.mediaId)
             if (isIncoming && !alreadyDone && packet.mediaId.isNotBlank()) {
                 ChatMediaStore.deleteMedia(appContext, packet.mediaId)

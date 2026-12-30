@@ -102,6 +102,7 @@ import dev.zophop.core.ui.LocalAppTimeFormat
 import dev.zophop.core.ui.components.BiometricAuthHelper
 import dev.zophop.core.ui.components.CancelExecutionConfirmDialog
 import dev.zophop.core.ui.components.CredentialBottomSheet
+import dev.zophop.core.ui.components.P2pListenerStatusBanner
 import dev.zophop.core.ui.components.ZopHopSpriteBackdrop
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatThreadSummary
@@ -134,6 +135,7 @@ import dev.zophop.ui.credentials.CredentialSortOption
 import dev.zophop.ui.credentials.CredentialsScreen
 import dev.zophop.ui.p2p.P2pPairingBottomSheet
 import dev.zophop.ui.p2p.P2pPeerDeliveryPolicyBottomSheet
+import dev.zophop.ui.p2p.toBannerModel
 import dev.zophop.ui.preconditions.PreconditionCategoryFilter
 import dev.zophop.ui.preconditions.PreconditionEditorScreen
 import dev.zophop.ui.preconditions.PreconditionSortDropdownMenu
@@ -150,6 +152,7 @@ import dev.zophop.ui.workflows.formatCountdownDuration
 import dev.zophop.ui.workflows.rememberCountdownSeconds
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -444,6 +447,9 @@ fun MainAppScreen(
     val preconditions = preconditionsNullable.orEmpty()
     val unreadChatCount by resolvedChatsViewModel.unreadChatCount.collectAsState()
     val connectedChatDevices by resolvedChatsViewModel.connectedChatDevices.collectAsState()
+    val p2pServerStatus by viewModel.p2pServerStatus.collectAsState()
+    val listenerBannerScope = androidx.compose.runtime.rememberCoroutineScope()
+    var isRetryingP2pListener by remember { mutableStateOf(false) }
 
     if (showP2pPairingSheet) {
         P2pPairingBottomSheet(
@@ -738,6 +744,22 @@ fun MainAppScreen(
                             },
                             onOpenPairing = { showP2pPairingSheet = true },
                             onOpenChatSettings = { showChatSettingsScreen = true },
+                            listenerBanner = {
+                                P2pListenerStatusBanner(
+                                    model = p2pServerStatus.toBannerModel(isBusy = isRetryingP2pListener),
+                                    onEnable = { viewModel.toggleP2pServerEnabled(true) },
+                                    onUseFreePort = { freePort -> viewModel.switchToFreeP2pPort(freePort) },
+                                    onRetry = {
+                                        listenerBannerScope.launch {
+                                            isRetryingP2pListener = true
+                                            viewModel.retryP2pListener()
+                                            isRetryingP2pListener = false
+                                        }
+                                    },
+                                    onOpenSettings = { showChatSettingsScreen = true },
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                )
+                            },
                             onBack = { showNewChatScreen = false },
                         )
                     }
@@ -881,6 +903,24 @@ fun MainAppScreen(
                                             activeState = activeState,
                                             onViewSheet = { showActiveExecutionSheet = true },
                                             onCancelExecution = { viewModel.cancelWorkflowExecution(activeState.workflowId) },
+                                        )
+                                    }
+
+                                    if (selectedTab == AppTab.CHATS && connectedChatDevices.isNotEmpty()) {
+                                        P2pListenerStatusBanner(
+                                            model = p2pServerStatus.toBannerModel(isBusy = isRetryingP2pListener),
+                                            hideWhenHealthy = true,
+                                            onEnable = { viewModel.toggleP2pServerEnabled(true) },
+                                            onUseFreePort = { freePort -> viewModel.switchToFreeP2pPort(freePort) },
+                                            onRetry = {
+                                                listenerBannerScope.launch {
+                                                    isRetryingP2pListener = true
+                                                    viewModel.retryP2pListener()
+                                                    isRetryingP2pListener = false
+                                                }
+                                            },
+                                            onOpenSettings = { showChatSettingsScreen = true },
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                         )
                                     }
 

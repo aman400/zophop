@@ -30,12 +30,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -848,6 +851,8 @@ fun DesktopAppContainer.startBlobDownload(
                 )
                 var lastProgressUpdateMs = 0L
                 var lastPct = 0
+                val payloadWriteMutex = Mutex()
+                val downloadFinished = AtomicBoolean(false)
                 val result =
                     DesktopBlobTransferClient.downloadAndDecryptFile(
                         blobId = parsedPayload.blobId,
@@ -866,28 +871,35 @@ fun DesktopAppContainer.startBlobDownload(
                                 }
                             val now = System.currentTimeMillis()
                             if ((pct >= lastPct + 2 || now - lastProgressUpdateMs >= 250L) &&
+                                !downloadFinished.get() &&
                                 !handle.pauseRequested &&
                                 !handle.cancelRequested
                             ) {
                                 lastPct = pct
                                 lastProgressUpdateMs = now
-                                latestPayload =
+                                val snapshot =
                                     latestPayload.copy(
                                         completedChunks = pct,
                                         totalChunks = 100,
                                         transferStatus = ChatTransferState.DOWNLOADING,
                                     )
+                                latestPayload = snapshot
                                 scope.launch(Dispatchers.IO) {
-                                    chatRepository.updateMessagePayloadJson(
-                                        message.id,
-                                        ChatRichContentCodec.encodePayload(latestPayload),
-                                    )
+                                    payloadWriteMutex.withLock {
+                                        if (!downloadFinished.get() && !handle.pauseRequested && !handle.cancelRequested) {
+                                            chatRepository.updateMessagePayloadJson(
+                                                message.id,
+                                                ChatRichContentCodec.encodePayload(snapshot),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         },
                         activeCallRef = handle.callRef,
                         preservePartialOnCancel = { handle.pauseRequested },
                     )
+                downloadFinished.set(true)
                 val finalPayload =
                     when {
                         result.isSuccess ->
@@ -911,10 +923,12 @@ fun DesktopAppContainer.startBlobDownload(
                                 transferStatus = ChatTransferState.FAILED,
                             )
                     }
-                chatRepository.updateMessagePayloadJson(
-                    message.id,
-                    ChatRichContentCodec.encodePayload(finalPayload),
-                )
+                payloadWriteMutex.withLock {
+                    chatRepository.updateMessagePayloadJson(
+                        message.id,
+                        ChatRichContentCodec.encodePayload(finalPayload),
+                    )
+                }
             } finally {
                 activeBlobDownloads.remove(message.id)
             }

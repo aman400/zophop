@@ -12,6 +12,7 @@ import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatMediaStore
 import dev.zophop.data.ChatRepository
 import dev.zophop.data.ChatRichContentCodec
+import dev.zophop.data.ChatTransferState
 import dev.zophop.data.CredentialRepository
 import dev.zophop.data.SettingsRepository
 import dev.zophop.domain.model.CredentialType
@@ -270,6 +271,13 @@ class BlobDownloadWorker
             if (messageId.isBlank()) return
             val existing = chatRepository.getMessageById(messageId) ?: return
             val payload = ChatRichContentCodec.parsePayload(existing.payloadJson) ?: return
+            val existingNorm = ChatTransferState.normalizeStatus(payload.transferStatus)
+            val targetNorm = ChatTransferState.normalizeStatus(status)
+            if (existingNorm in ChatTransferState.COMPLETED_STATUSES &&
+                targetNorm !in ChatTransferState.COMPLETED_STATUSES
+            ) {
+                return
+            }
             if (payload.transferStatus != status) {
                 val updated = payload.copy(transferStatus = status)
                 chatRepository.updateMessagePayloadJson(messageId, ChatRichContentCodec.encodePayload(updated))

@@ -100,8 +100,6 @@ internal val VISIBLE_CALL_CHAT_CREDENTIAL_TYPES =
         CredentialType.HEADER_SET,
     )
 
-internal val SAFE_HINT_KEYS = listOf("serverUrl", "baseUrl", "url", "host", "smtpHost", "username", "fromEmail", "email")
-
 internal enum class DesktopCredentialSortOption(
     val label: String,
 ) {

@@ -92,24 +92,15 @@ import kotlin.time.Duration.Companion.seconds
 @Composable
 internal fun MyQrAndPinContent(
     session: ActivePairingSession?,
-    serverStatus: P2pServerStatus,
     customVpnEndpoint: String,
     uriCopied: Boolean,
     isRegenerating: Boolean,
-    isRetryingListener: Boolean,
     onCustomVpnEndpointChange: (String) -> Unit,
     onApplyVpnOverride: () -> Unit,
     onCopyUri: () -> Unit,
     onRegenerateQr: () -> Unit,
-    onRetryListener: () -> Unit,
 ) {
     var showExpandedQr by remember { mutableStateOf(false) }
-
-    ListenerStatusCard(
-        serverStatus = serverStatus,
-        isRetryingListener = isRetryingListener,
-        onRetryListener = onRetryListener,
-    )
 
     if (session == null) {
         Box(

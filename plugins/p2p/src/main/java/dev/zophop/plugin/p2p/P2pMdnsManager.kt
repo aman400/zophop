@@ -23,6 +23,12 @@ data class P2pMdnsDiscoveryState(
     val lastScanStartedAtMs: Long = 0L,
 )
 
+data class P2pMdnsRegistrationState(
+    val isAdvertising: Boolean = false,
+    val lastErrorCode: Int? = null,
+    val lastErrorMessage: String = "",
+)
+
 class P2pMdnsManager(
     context: Context,
 ) {
@@ -38,6 +44,9 @@ class P2pMdnsManager(
 
     private val _discoveryState = MutableStateFlow(P2pMdnsDiscoveryState())
     val discoveryState: StateFlow<P2pMdnsDiscoveryState> = _discoveryState.asStateFlow()
+
+    private val _registrationState = MutableStateFlow(P2pMdnsRegistrationState())
+    val registrationState: StateFlow<P2pMdnsRegistrationState> = _registrationState.asStateFlow()
 
     private var registrationListener: NsdManager.RegistrationListener? = null
     private var lastRegisteredSpec: RegisteredServiceSpec? = null
@@ -96,6 +105,7 @@ class P2pMdnsManager(
                     synchronized(this@P2pMdnsManager) {
                         if (registrationListener === this) {
                             registeredServiceName.value = nsdServiceInfo.serviceName
+                            _registrationState.value = P2pMdnsRegistrationState(isAdvertising = true)
                         }
                     }
                 }
@@ -109,6 +119,12 @@ class P2pMdnsManager(
                         if (registrationListener === this) {
                             registrationListener = null
                             lastRegisteredSpec = null
+                            _registrationState.value =
+                                P2pMdnsRegistrationState(
+                                    isAdvertising = false,
+                                    lastErrorCode = errorCode,
+                                    lastErrorMessage = "LAN broadcast failed (mDNS error $errorCode)",
+                                )
                         }
                     }
                 }
@@ -117,6 +133,7 @@ class P2pMdnsManager(
                     synchronized(this@P2pMdnsManager) {
                         if (registrationListener === this) {
                             registeredServiceName.value = null
+                            _registrationState.value = P2pMdnsRegistrationState(isAdvertising = false)
                         }
                     }
                 }
@@ -136,19 +153,31 @@ class P2pMdnsManager(
             Log.w(TAG, "Failed to register mDNS service: ${e.message}")
             registrationListener = null
             lastRegisteredSpec = null
+            _registrationState.value =
+                P2pMdnsRegistrationState(
+                    isAdvertising = false,
+                    lastErrorMessage = e.message ?: "Failed to advertise on local network",
+                )
         }
     }
 
     @Synchronized
     fun unregister() {
         lastRegisteredSpec = null
-        val manager = nsdManager ?: return
-        val listener = registrationListener ?: return
+        val manager = nsdManager ?: run {
+            _registrationState.value = P2pMdnsRegistrationState(isAdvertising = false)
+            return
+        }
+        val listener = registrationListener ?: run {
+            _registrationState.value = P2pMdnsRegistrationState(isAdvertising = false)
+            return
+        }
         registrationListener = null
         runCatching {
             manager.unregisterService(listener)
         }
         registeredServiceName.value = null
+        _registrationState.value = P2pMdnsRegistrationState(isAdvertising = false)
     }
 
     @Synchronized
