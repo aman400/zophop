@@ -55,8 +55,9 @@ class RoomMigrationTest {
         assertNotNull(MIGRATION_11_12)
         assertNotNull(MIGRATION_12_13)
         assertNotNull(MIGRATION_13_14)
+        assertNotNull(MIGRATION_14_15)
 
-        assertEquals(10, ALL_MIGRATIONS.size)
+        assertEquals(11, ALL_MIGRATIONS.size)
         assertEquals(4, MIGRATION_4_5.startVersion)
         assertEquals(5, MIGRATION_4_5.endVersion)
         assertEquals(5, MIGRATION_5_6.startVersion)
@@ -77,6 +78,8 @@ class RoomMigrationTest {
         assertEquals(13, MIGRATION_12_13.endVersion)
         assertEquals(13, MIGRATION_13_14.startVersion)
         assertEquals(14, MIGRATION_13_14.endVersion)
+        assertEquals(14, MIGRATION_14_15.startVersion)
+        assertEquals(15, MIGRATION_14_15.endVersion)
     }
 
     @Test

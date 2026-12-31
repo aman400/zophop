@@ -863,6 +863,7 @@ fun MainAppScreen(
                                         onExportBackup = { showExportBackupDialog = true },
                                         onImportBackup = { showImportBackupDialog = true },
                                         onOpenChatSettings = { showChatSettingsScreen = true },
+                                        onOpenCallSettings = { showCallSettingsScreen = true },
                                         onOpenMyProfile = { showMyProfileSheet = true },
                                     )
                                 },

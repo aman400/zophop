@@ -264,6 +264,42 @@ interface ChatDao {
     @Query("UPDATE chat_messages SET deliveryStatus = 'READ' WHERE id IN (:messageIds) AND direction = 'OUTGOING'")
     suspend fun markMessagesAsReadReceipt(messageIds: List<String>): Int
 
+    @Query(
+        """
+        UPDATE chat_messages
+        SET pendingReadReceiptSync = 1
+        WHERE id IN (:messageIds) AND direction = 'INCOMING' AND targetPeerId != ''
+        """,
+    )
+    suspend fun markReadReceiptPending(messageIds: List<String>): Int
+
+    @Query(
+        """
+        SELECT * FROM chat_messages
+        WHERE direction = 'INCOMING' AND targetPeerId != '' AND isRead = 1 AND pendingReadReceiptSync = 1
+        ORDER BY timestamp ASC
+        """,
+    )
+    suspend fun getPendingReadReceiptMessages(): List<ChatMessageEntity>
+
+    @Query(
+        """
+        SELECT * FROM chat_messages
+        WHERE direction = 'INCOMING' AND targetPeerId = :peerId AND isRead = 1 AND pendingReadReceiptSync = 1
+        ORDER BY timestamp ASC
+        """,
+    )
+    suspend fun getPendingReadReceiptMessagesForPeer(peerId: String): List<ChatMessageEntity>
+
+    @Query(
+        """
+        UPDATE chat_messages
+        SET pendingReadReceiptSync = 0
+        WHERE id IN (:messageIds)
+        """,
+    )
+    suspend fun markReadReceiptsSynced(messageIds: List<String>): Int
+
     @Query("UPDATE chat_messages SET isRead = 1 WHERE chatId = :chatId AND isRead = 0")
     suspend fun markChatAsRead(chatId: String)
 

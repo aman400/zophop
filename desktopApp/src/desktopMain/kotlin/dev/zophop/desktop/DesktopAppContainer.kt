@@ -9,6 +9,7 @@ import dev.zophop.data.ChatRepository
 import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatRichPayload
+import dev.zophop.data.ChatTransferState
 import dev.zophop.data.EncryptedSettingsRepository
 import dev.zophop.data.JvmSettingsStorage
 import dev.zophop.data.PreconditionRepository
@@ -438,6 +439,32 @@ class DesktopAppContainer(
             P2pTlsServer(
                 credentialRepository = credentialRepository,
                 onMessageReceived = ::handleInboundP2pMessage,
+                onReceiptReceived = { senderPeerId, messageIds, status ->
+                    when {
+                        status.equals("READ", ignoreCase = true) -> {
+                            val eligibleIds =
+                                messageIds.filter { id ->
+                                    val msg = chatRepository.getMessageById(id) ?: return@filter false
+                                    ChatTransferState.isMediaTransferComplete(msg)
+                                }
+                            if (eligibleIds.isEmpty()) 0 else chatRepository.markMessagesAsReadReceipt(eligibleIds)
+                        }
+                        status.equals("DELIVERED", ignoreCase = true) -> {
+                            val eligibleIds =
+                                messageIds.filter { id ->
+                                    val msg = chatRepository.getMessageById(id) ?: return@filter false
+                                    msg.direction == ChatDirection.OUTGOING &&
+                                        msg.deliveryStatus != ChatDeliveryStatus.READ
+                                }
+                            if (eligibleIds.isEmpty()) {
+                                0
+                            } else {
+                                chatRepository.markPeerMessagesDelivered(senderPeerId, eligibleIds)
+                            }
+                        }
+                        else -> 0
+                    }
+                },
                 pairingValidator = ::validatePairingToken,
                 onPeerPaired = { peer ->
                     P2pIdentityStore.upsertPeer(credentialRepository, peer)

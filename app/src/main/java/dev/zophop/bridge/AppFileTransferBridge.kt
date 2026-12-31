@@ -401,14 +401,6 @@ class AppFileTransferBridge
                         )
                     }
                     if (!update.isSender) {
-                        if (existingMsg.isRead && existingMsg.targetPeerId.isNotBlank()) {
-                            runCatching {
-                                p2pServiceManager.sendReadReceiptForMessage(
-                                    peerId = existingMsg.targetPeerId,
-                                    messageId = existingMsg.id,
-                                )
-                            }
-                        }
                         runCatching {
                             dev.zophop.worker.immich.ImmichUploadScheduler.enqueueAutoSaveIfEnabled(
                                 context = appContext,

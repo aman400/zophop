@@ -5,6 +5,8 @@ import android.util.Log
 import androidx.core.content.edit
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.zophop.data.AppSettings
+import dev.zophop.data.ChatDeliveryStatus
+import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatRepository
@@ -476,18 +478,33 @@ class P2pServiceManager
                             senderPeerId: String,
                             messageIds: List<String>,
                             status: String,
-                        ): Int =
-                            if (status.equals("READ", ignoreCase = true)) {
-                                val repo = chatRepository ?: return 0
-                                val eligibleIds =
-                                    messageIds.filter { id ->
-                                        val msg = repo.getMessageById(id) ?: return@filter false
-                                        ChatTransferState.isMediaTransferComplete(msg)
+                        ): Int {
+                            val repo = chatRepository ?: return 0
+                            return when {
+                                status.equals("READ", ignoreCase = true) -> {
+                                    val eligibleIds =
+                                        messageIds.filter { id ->
+                                            val msg = repo.getMessageById(id) ?: return@filter false
+                                            ChatTransferState.isMediaTransferComplete(msg)
+                                        }
+                                    if (eligibleIds.isEmpty()) 0 else repo.markMessagesAsReadReceipt(eligibleIds)
+                                }
+                                status.equals("DELIVERED", ignoreCase = true) -> {
+                                    val eligibleIds =
+                                        messageIds.filter { id ->
+                                            val msg = repo.getMessageById(id) ?: return@filter false
+                                            msg.direction == ChatDirection.OUTGOING &&
+                                                msg.deliveryStatus != ChatDeliveryStatus.READ
+                                        }
+                                    if (eligibleIds.isEmpty()) {
+                                        0
+                                    } else {
+                                        repo.markPeerMessagesDelivered(senderPeerId, eligibleIds)
                                     }
-                                if (eligibleIds.isEmpty()) 0 else repo.markMessagesAsReadReceipt(eligibleIds)
-                            } else {
-                                0
+                                }
+                                else -> 0
                             }
+                        }
 
                         override fun onPeerAuthenticatedRequest(peerId: String) {
                             triggerOpportunisticPeerSync(peerId)
@@ -1269,10 +1286,14 @@ class P2pServiceManager
                 val count = repo?.countQueuedOutgoingMessagesForPeer(peerId) ?: 0
                 val reactionCount = repo?.getPendingOutgoingReactionsForPeer(peerId)?.size ?: 0
                 val deleteCount = repo?.getPendingDeleteMessagesForPeer(peerId)?.size ?: 0
+                val readReceiptCount = repo?.getPendingReadReceiptMessagesForPeer(peerId)?.size ?: 0
                 val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
                 val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId)
                 val needsProfileSync = peer != null && localIdentity.profileUpdatedAt > peer.syncedLocalProfileUpdatedAt
                 val hasPendingChatData = count > 0 || reactionCount > 0 || deleteCount > 0
+                if (readReceiptCount > 0) {
+                    syncPendingReadReceipts(targetPeerId = peerId)
+                }
                 if (hasPendingChatData || needsProfileSync) {
                     syncPendingChatMessages(targetPeerId = peerId, ignoreBackoff = true)
                 }
@@ -1785,6 +1806,9 @@ class P2pServiceManager
             peerId: String,
             messageId: String,
         ) = chatSyncCoordinator.sendReadReceiptForMessage(peerId, messageId)
+
+        suspend fun syncPendingReadReceipts(targetPeerId: String? = null) =
+            chatSyncCoordinator.syncPendingReadReceipts(targetPeerId)
 
         suspend fun sendReplyFromNotification(
             chatId: String,

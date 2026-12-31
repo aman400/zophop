@@ -405,6 +405,18 @@ val MIGRATION_13_14 =
         }
     }
 
+val MIGRATION_14_15 =
+    object : Migration(14, 15) {
+        override fun migrate(connection: SQLiteConnection) {
+            val cols = queryTableColumns(connection, "chat_messages")
+            if ("pendingReadReceiptSync" !in cols) {
+                connection.execSQL(
+                    "ALTER TABLE `chat_messages` ADD COLUMN `pendingReadReceiptSync` INTEGER NOT NULL DEFAULT 0",
+                )
+            }
+        }
+    }
+
 val ALL_MIGRATIONS =
     arrayOf(
         MIGRATION_4_5,
@@ -417,6 +429,7 @@ val ALL_MIGRATIONS =
         MIGRATION_11_12,
         MIGRATION_12_13,
         MIGRATION_13_14,
+        MIGRATION_14_15,
     )
 
 @Suppress("NO_ACTUAL_FOR_EXPECT")
@@ -436,7 +449,7 @@ expect object AppDatabaseConstructor : RoomDatabaseConstructor<AppDatabase> {
         CompanionDeviceEntity::class,
         CompanionChangeLogEntity::class,
     ],
-    version = 14,
+    version = 15,
     exportSchema = true,
 )
 @ConstructedBy(AppDatabaseConstructor::class)

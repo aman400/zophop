@@ -110,6 +110,14 @@ interface ChatRepository {
 
     suspend fun markMessagesAsReadReceipt(messageIds: List<String>): Int = 0
 
+    suspend fun markReadReceiptPending(messageIds: List<String>): Int = 0
+
+    suspend fun getPendingReadReceiptMessages(): List<ChatMessageEntity> = emptyList()
+
+    suspend fun getPendingReadReceiptMessagesForPeer(peerId: String): List<ChatMessageEntity> = emptyList()
+
+    suspend fun markReadReceiptsSynced(messageIds: List<String>): Int = 0
+
     suspend fun getUnreadMessagesForChat(
         chatId: String,
         limit: Int = 10,
@@ -473,6 +481,32 @@ class RoomChatRepository(
         if (cleanIds.isEmpty()) return 0
         return cleanIds.chunked(SQLITE_IN_CHUNK_SIZE).sumOf { chunk ->
             chatDao.markMessagesAsReadReceipt(chunk)
+        }
+    }
+
+    override suspend fun markReadReceiptPending(messageIds: List<String>): Int {
+        val cleanIds = messageIds.asSequence().map { it.trim() }.filter { it.isNotBlank() }.distinct().toList()
+        if (cleanIds.isEmpty()) return 0
+        return cleanIds.chunked(SQLITE_IN_CHUNK_SIZE).sumOf { chunk ->
+            chatDao.markReadReceiptPending(chunk)
+        }
+    }
+
+    override suspend fun getPendingReadReceiptMessages(): List<ChatMessageEntity> =
+        chatDao.getPendingReadReceiptMessages().map { it.decryptedForDomain() }
+
+    override suspend fun getPendingReadReceiptMessagesForPeer(peerId: String): List<ChatMessageEntity> =
+        if (peerId.isBlank()) {
+            emptyList()
+        } else {
+            chatDao.getPendingReadReceiptMessagesForPeer(peerId).map { it.decryptedForDomain() }
+        }
+
+    override suspend fun markReadReceiptsSynced(messageIds: List<String>): Int {
+        val cleanIds = messageIds.asSequence().map { it.trim() }.filter { it.isNotBlank() }.distinct().toList()
+        if (cleanIds.isEmpty()) return 0
+        return cleanIds.chunked(SQLITE_IN_CHUNK_SIZE).sumOf { chunk ->
+            chatDao.markReadReceiptsSynced(chunk)
         }
     }
 

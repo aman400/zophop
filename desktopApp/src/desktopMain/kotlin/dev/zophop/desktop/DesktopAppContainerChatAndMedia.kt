@@ -1077,6 +1077,12 @@ suspend fun DesktopAppContainer.toggleStarWithSync(message: ChatMessageEntity) =
 suspend fun DesktopAppContainer.markChatAsReadWithSync(chatId: String) =
     withContext(Dispatchers.IO) {
         if (chatId.isBlank()) return@withContext
+        val unreadP2p = chatRepository.getUnreadIncomingP2pMessagesForChat(chatId)
+        val pendingForChat = chatRepository.getPendingReadReceiptMessages().filter { it.chatId == chatId }
+        val unreadIds = unreadP2p.map { it.id }
+        if (unreadIds.isNotEmpty()) {
+            chatRepository.markReadReceiptPending(unreadIds)
+        }
         chatRepository.markChatAsRead(chatId)
         if (companionClient.isCompanionMode()) {
             scope.launch {
@@ -1087,7 +1093,30 @@ suspend fun DesktopAppContainer.markChatAsReadWithSync(chatId: String) =
                     ),
                 )
             }
+            return@withContext
         }
+        val candidates =
+            (unreadP2p + pendingForChat)
+                .distinctBy { it.id }
+                .filter { ChatTransferState.isMediaTransferComplete(it) }
+        if (candidates.isEmpty()) return@withContext
+        val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+        candidates
+            .groupBy { it.targetPeerId }
+            .forEach { (peerId, messages) ->
+                val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId) ?: return@forEach
+                val ids = messages.map { it.id }
+                val res =
+                    p2pClient.sendReadReceipt(
+                        peer = peer,
+                        localIdentity = localIdentity,
+                        messageIds = ids,
+                        status = "READ",
+                    )
+                if (res.isSuccess) {
+                    chatRepository.markReadReceiptsSynced(ids)
+                }
+            }
     }
 
 suspend fun DesktopAppContainer.deleteMessageWithSync(

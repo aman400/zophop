@@ -1195,24 +1195,36 @@ internal class P2pChatSyncCoordinator(
     suspend fun sendReadReceiptsForChat(chatId: String) {
         withContext(Dispatchers.IO) {
             val repo = chatRepository ?: return@withContext
-            val unreadP2p =
-                repo.getUnreadIncomingP2pMessagesForChat(chatId)
-                    .filter { ChatTransferState.isMediaTransferComplete(it) }
+            val unreadP2p = repo.getUnreadIncomingP2pMessagesForChat(chatId)
+            val pendingForChat = repo.getPendingReadReceiptMessages().filter { it.chatId == chatId }
+            val unreadIds = unreadP2p.map { it.id }
+            if (unreadIds.isNotEmpty()) {
+                repo.markReadReceiptPending(unreadIds)
+            }
             repo.markChatAsRead(chatId)
-            if (unreadP2p.isEmpty()) return@withContext
+            val candidates =
+                (unreadP2p + pendingForChat)
+                    .distinctBy { it.id }
+                    .filter { ChatTransferState.isMediaTransferComplete(it) }
+            if (candidates.isEmpty()) return@withContext
             val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
-            unreadP2p
+            candidates
                 .groupBy { it.targetPeerId }
                 .forEach { (peerId, messages) ->
                     val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId) ?: return@forEach
-                    p2pClient.sendReadReceipt(
-                        peer = peer,
-                        localIdentity = localIdentity,
-                        messageIds = messages.map { it.id },
-                        status = "READ",
-                        extraEndpoints = host.resolveTrustedMdnsEndpoints(peer),
-                        requireVpn = host.resolveEffectiveRequireVpn(peer),
-                    )
+                    val ids = messages.map { it.id }
+                    val res =
+                        p2pClient.sendReadReceipt(
+                            peer = peer,
+                            localIdentity = localIdentity,
+                            messageIds = ids,
+                            status = "READ",
+                            extraEndpoints = host.resolveTrustedMdnsEndpoints(peer),
+                            requireVpn = host.resolveEffectiveRequireVpn(peer),
+                        )
+                    if (res.isSuccess) {
+                        repo.markReadReceiptsSynced(ids)
+                    }
                 }
         }
     }
@@ -1223,16 +1235,59 @@ internal class P2pChatSyncCoordinator(
     ) {
         withContext(Dispatchers.IO) {
             if (peerId.isBlank() || messageId.isBlank()) return@withContext
-            val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId) ?: return@withContext
+            val repo = chatRepository
+            val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId)
+            if (peer == null) {
+                repo?.markReadReceiptPending(listOf(messageId))
+                return@withContext
+            }
             val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
-            p2pClient.sendReadReceipt(
-                peer = peer,
-                localIdentity = localIdentity,
-                messageIds = listOf(messageId),
-                status = "READ",
-                extraEndpoints = host.resolveTrustedMdnsEndpoints(peer),
-                requireVpn = host.resolveEffectiveRequireVpn(peer),
-            )
+            val res =
+                p2pClient.sendReadReceipt(
+                    peer = peer,
+                    localIdentity = localIdentity,
+                    messageIds = listOf(messageId),
+                    status = "READ",
+                    extraEndpoints = host.resolveTrustedMdnsEndpoints(peer),
+                    requireVpn = host.resolveEffectiveRequireVpn(peer),
+                )
+            if (res.isSuccess) {
+                repo?.markReadReceiptsSynced(listOf(messageId))
+            } else {
+                repo?.markReadReceiptPending(listOf(messageId))
+            }
+        }
+    }
+
+    suspend fun syncPendingReadReceipts(targetPeerId: String? = null) {
+        withContext(Dispatchers.IO) {
+            val repo = chatRepository ?: return@withContext
+            val pending =
+                if (targetPeerId.isNullOrBlank()) {
+                    repo.getPendingReadReceiptMessages()
+                } else {
+                    repo.getPendingReadReceiptMessagesForPeer(targetPeerId)
+                }.filter { ChatTransferState.isMediaTransferComplete(it) }
+            if (pending.isEmpty()) return@withContext
+            val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+            pending
+                .groupBy { it.targetPeerId }
+                .forEach { (peerId, messages) ->
+                    val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId) ?: return@forEach
+                    val ids = messages.map { it.id }
+                    val res =
+                        p2pClient.sendReadReceipt(
+                            peer = peer,
+                            localIdentity = localIdentity,
+                            messageIds = ids,
+                            status = "READ",
+                            extraEndpoints = host.resolveTrustedMdnsEndpoints(peer),
+                            requireVpn = host.resolveEffectiveRequireVpn(peer),
+                        )
+                    if (res.isSuccess) {
+                        repo.markReadReceiptsSynced(ids)
+                    }
+                }
         }
     }
 
