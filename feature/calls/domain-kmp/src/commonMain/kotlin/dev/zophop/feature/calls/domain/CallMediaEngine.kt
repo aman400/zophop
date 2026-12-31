@@ -30,6 +30,8 @@ interface CallMediaEngine {
         fun onRemoteSpeakingChanged(isSpeaking: Boolean) {}
 
         fun onLocalCameraFacingChanged(isFront: Boolean) {}
+
+        fun onLocalScreenShareStateChanged(active: Boolean) {}
     }
 
     fun setListener(listener: Listener?)
@@ -75,6 +77,11 @@ interface CallMediaEngine {
     fun setCameraCaptureSuspended(suspended: Boolean) {}
 
     fun switchCamera() {}
+
+    suspend fun startScreenShare(permissionResultData: Any? = null): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Screen sharing not supported"))
+
+    fun stopScreenShare() {}
 
     fun attachLocalVideoSink(sink: Any?) {}
 

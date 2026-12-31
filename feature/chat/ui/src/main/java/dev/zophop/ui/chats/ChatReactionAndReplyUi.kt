@@ -33,7 +33,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -65,7 +64,6 @@ import androidx.emoji2.emojipicker.EmojiPickerView
 import dev.zophop.core.ui.LocalAppIsDark
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatReactionEntity
-import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatRichLimits
 
 internal val QUICK_REACTION_EMOJIS = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
@@ -75,77 +73,6 @@ internal val EXTENDED_REACTION_EMOJIS =
         "🔥", "👏", "🎉", "💯", "🤔", "👀",
         "✅", "❌", "🚀", "⚡", "🥳", "😎",
     )
-
-@Composable
-internal fun ChatComposerReplyBanner(
-    replyTo: ChatMessageEntity,
-    palette: ChatWindowPalette,
-    onDismiss: () -> Unit,
-) {
-    val senderLabel = replyTo.sender.ifBlank { "Message" }
-    val preview =
-        remember(replyTo.id, replyTo.messageType, replyTo.body, replyTo.payloadJson) {
-            ChatRichContentFormatter.formatReplyPreview(replyTo).ifBlank { "Message" }
-        }
-    Surface(
-        color = palette.composerFieldBg,
-        border = BorderStroke(0.5.dp, palette.incomingBorder),
-        shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp)
-                .testTag("chat_composer_reply_banner"),
-    ) {
-        Row(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Min)
-                    .padding(end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier =
-                    Modifier
-                        .width(4.dp)
-                        .fillMaxHeight()
-                        .background(palette.accent),
-            )
-            Column(
-                modifier =
-                    Modifier
-                        .weight(1f)
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = senderLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.accent,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = preview,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.incomingMeta,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            IconButton(onClick = onDismiss) {
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = "Cancel reply",
-                    tint = palette.incomingMeta,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
-    }
-}
 
 @Composable
 internal fun ChatBubbleReplyQuote(

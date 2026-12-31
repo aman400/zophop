@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Binder
 import android.os.IBinder
 import android.os.Process
+import dev.zophop.domain.model.NodeType
 import dev.zophop.domain.model.WorkflowNode
 import dev.zophop.domain.model.optString
 import dev.zophop.domain.model.parseJsonObjectSafe
@@ -58,7 +59,7 @@ class TelegramNodePluginService : Service() {
                             WorkflowNode(
                                 id = nodeId,
                                 name = "Telegram Action",
-                                type = "dev.zophop.plugin.telegram.TELEGRAM_ACTION",
+                                type = NodeType.TELEGRAM_ACTION,
                                 configJson = configJson,
                             )
                         val inputMap = mutableMapOf<String, Any>()

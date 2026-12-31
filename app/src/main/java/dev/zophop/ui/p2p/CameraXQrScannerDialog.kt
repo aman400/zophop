@@ -343,7 +343,7 @@ private fun QrCameraPermissionCard(
                 textAlign = TextAlign.Center,
             )
             Text(
-                text = "Grant camera access to scan a peer's QR code with FOSS CameraX + ZXing, or paste the pairing URI below.",
+                text = "Grant camera access to scan a peer's QR code or paste the pairing URI below.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,

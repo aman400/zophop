@@ -16,6 +16,7 @@ enum class P2pCallSignalType {
     BUSY,
     VIDEO_STATE,
     AUDIO_STATE,
+    SCREEN_SHARE_STATE,
 }
 
 @Serializable
@@ -38,6 +39,7 @@ data class P2pCallSignalPacket(
     val sentAt: Long = 0L,
     val videoEnabled: Boolean = true,
     val audioMuted: Boolean = false,
+    val screenSharing: Boolean = false,
 )
 
 object CallSignalCodec {
@@ -131,6 +133,8 @@ data class CallSessionState(
     val isRemoteMuted: Boolean = false,
     val isRemoteSpeaking: Boolean = false,
     val isFrontCamera: Boolean = true,
+    val isLocalScreenSharing: Boolean = false,
+    val isRemoteScreenSharing: Boolean = false,
 ) {
     val isVideoCall: Boolean
         get() = mediaType == P2pCallMediaType.VIDEO

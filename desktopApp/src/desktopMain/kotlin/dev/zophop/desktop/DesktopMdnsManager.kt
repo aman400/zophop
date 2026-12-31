@@ -15,6 +15,12 @@ class DesktopMdnsManager {
     private val _discoveredPeers = MutableStateFlow<List<DiscoveredMdnsPeer>>(emptyList())
     val discoveredPeers: StateFlow<List<DiscoveredMdnsPeer>> = _discoveredPeers.asStateFlow()
 
+    private val _isAdvertising = MutableStateFlow(false)
+    val isAdvertising: StateFlow<Boolean> = _isAdvertising.asStateFlow()
+
+    private val _advertisingError = MutableStateFlow("")
+    val advertisingError: StateFlow<String> = _advertisingError.asStateFlow()
+
     private var jmdns: JmDNS? = null
     private var registeredService: ServiceInfo? = null
     private var localPeerId: String = ""
@@ -93,8 +99,24 @@ class DesktopMdnsManager {
                 val info = ServiceInfo.create(serviceType, "zophop-${peerId.take(8)}", port, 0, 0, props)
                 instance.registerService(info)
                 registeredService = info
+                _isAdvertising.value = true
+                _advertisingError.value = ""
+            } else {
+                _isAdvertising.value = false
+                _advertisingError.value = ""
             }
+        }.onFailure { e ->
+            _isAdvertising.value = false
+            _advertisingError.value = e.message ?: "Failed to advertise on LAN"
         }
+    }
+
+    fun unregisterService() {
+        runCatching {
+            registeredService?.let { jmdns?.unregisterService(it) }
+        }
+        registeredService = null
+        _isAdvertising.value = false
     }
 
     fun stop() {
@@ -104,6 +126,8 @@ class DesktopMdnsManager {
         }
         registeredService = null
         jmdns = null
+        _isAdvertising.value = false
+        _advertisingError.value = ""
         _discoveredPeers.value = emptyList()
     }
 }

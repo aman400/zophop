@@ -4,6 +4,7 @@ import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichPayload
 import dev.zophop.data.LiveLocationMode
+import dev.zophop.domain.model.AppJson
 import dev.zophop.plugin.p2p.CompanionCommandPacket
 import dev.zophop.plugin.p2p.CompanionCommandType
 import dev.zophop.plugin.p2p.P2pConstants
@@ -25,13 +26,12 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import java.net.URI
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.milliseconds
 
-private val LocationJson = Json { ignoreUnknownKeys = true }
+private val LocationJson get() = AppJson
 
 data class DesktopLiveLocationSession(
     val sessionId: String,

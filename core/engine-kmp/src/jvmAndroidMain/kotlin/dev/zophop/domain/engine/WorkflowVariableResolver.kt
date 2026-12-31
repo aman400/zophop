@@ -153,10 +153,11 @@ object WorkflowVariableResolver {
         }
     }
 
+    private val NAMED_GROUP_REGEX = Regex("""[(][?][<]([a-zA-Z][a-zA-Z0-9_]*)[>]""")
+
     private fun extractNamedRegexGroups(regexStr: String, result: MutableList<String>) {
         if (regexStr.isBlank()) return
-        val namedGroupRegex = Regex("""[(][?][<]([a-zA-Z][a-zA-Z0-9_]*)[>]""")
-        namedGroupRegex.findAll(regexStr).forEach {
+        NAMED_GROUP_REGEX.findAll(regexStr).forEach {
             val name = it.groupValues[1]
             if (name.isNotBlank()) result.add(name)
         }

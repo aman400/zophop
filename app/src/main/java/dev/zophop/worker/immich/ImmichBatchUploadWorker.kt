@@ -17,12 +17,13 @@ import dev.zophop.data.ChatMediaStore
 import dev.zophop.data.ChatMessageType
 import dev.zophop.data.CredentialRepository
 import dev.zophop.data.SettingsRepository
-import dev.zophop.ui.chats.ImmichApiClient
-import dev.zophop.ui.chats.ImmichBulkCheckItem
-import dev.zophop.ui.chats.ImmichBulkCheckResult
-import dev.zophop.ui.chats.ImmichConnectionConfig
-import dev.zophop.ui.chats.ImmichMediaSyncStore
-import dev.zophop.ui.chats.ImmichPendingUpload
+import dev.zophop.plugin.immich.ImmichBulkCheckItem
+import dev.zophop.plugin.immich.ImmichBulkCheckResult
+import dev.zophop.plugin.immich.ImmichClient
+import dev.zophop.plugin.immich.ImmichConnectionConfig
+import dev.zophop.plugin.immich.ImmichMediaSyncStore
+import dev.zophop.plugin.immich.ImmichPendingUpload
+import dev.zophop.plugin.immich.resolveValidatedConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -128,7 +129,7 @@ class ImmichBatchUploadWorker
 
                 val settings = settingsRepository.getSettings()
                 val config =
-                    ImmichApiClient.resolveConfig(
+                    ImmichClient.resolveValidatedConfig(
                         credentials = credentialRepository.getAllCredentials(),
                         preferredCredentialId = settings.immichCredentialId,
                         allowDebugHttp = BuildConfig.DEBUG,
@@ -168,7 +169,7 @@ class ImmichBatchUploadWorker
             }
             val bulkRes =
                 if (checkItems.isNotEmpty()) {
-                    ImmichApiClient.checkBulkUpload(
+                    ImmichClient.checkBulkUpload(
                         serverUrl = config.serverUrl,
                         apiKey = config.apiKey,
                         items = checkItems,
@@ -208,7 +209,7 @@ class ImmichBatchUploadWorker
             }
             val sha1 =
                 runCatching {
-                    ImmichApiClient.computeSha1HexFrom { out ->
+                    ImmichClient.computeSha1HexFrom { out ->
                         ChatMediaStore.decryptToStream(context, item.mediaId, out)
                     }
                 }.getOrNull()
@@ -247,7 +248,7 @@ class ImmichBatchUploadWorker
                     false
                 } else {
                     val uploadRes =
-                        ImmichApiClient.uploadAsset(
+                        ImmichClient.uploadAsset(
                             serverUrl = config.serverUrl,
                             apiKey = config.apiKey,
                             file = tempFile,

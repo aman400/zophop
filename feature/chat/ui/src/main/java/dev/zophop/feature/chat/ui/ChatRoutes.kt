@@ -13,6 +13,7 @@ import dev.zophop.data.ChatThreadSummary
 import dev.zophop.feature.chat.domain.ChatsViewModel
 import dev.zophop.feature.location.map.MapLibreStyleConfig
 import dev.zophop.feature.location.map.MapLibreStyleResolver
+import dev.zophop.plugin.immich.resolveValidatedConfig
 import dev.zophop.ui.chats.ChatDetailScreen
 import dev.zophop.ui.chats.ChatSortOption
 import dev.zophop.ui.chats.ChatThreadFilter
@@ -110,6 +111,7 @@ fun NewChatDevicesRoute(
     onSelectDevice: (ConnectedChatDevice) -> Unit,
     onOpenPairing: () -> Unit = {},
     onOpenChatSettings: () -> Unit = {},
+    listenerBanner: (@Composable () -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     val connectedDevices by chatsViewModel.connectedChatDevices.collectAsState()
@@ -138,6 +140,7 @@ fun NewChatDevicesRoute(
         },
         onOpenPairing = onOpenPairing,
         onOpenChatSettings = onOpenChatSettings,
+        listenerBanner = listenerBanner,
         onBack = onBack,
     )
 }
@@ -164,6 +167,7 @@ fun ChatDetailRoute(
     enterToSend: Boolean = false,
     onOpenDeliveryPolicy: ((ConnectedChatDevice) -> Unit)? = null,
     onOpenChatSettings: (() -> Unit)? = null,
+    onOpenCallSettings: (() -> Unit)? = null,
     onOpenPairingSettings: ((ConnectedChatDevice) -> Unit)? = null,
     onStartVoiceCall: ((ConnectedChatDevice) -> Unit)? = null,
     onStartVideoCall: ((ConnectedChatDevice) -> Unit)? = null,
@@ -266,7 +270,7 @@ fun ChatDetailRoute(
         }
     val immichConfig =
         remember(credentials, isDebugBuild) {
-            dev.zophop.ui.chats.ImmichApiClient.resolveConfig(
+            dev.zophop.plugin.immich.ImmichClient.resolveValidatedConfig(
                 credentials = credentials,
                 allowDebugHttp = isDebugBuild,
             )
@@ -390,6 +394,7 @@ fun ChatDetailRoute(
                 null
             },
         onOpenChatSettings = onOpenChatSettings,
+        onOpenCallSettings = onOpenCallSettings,
         onOpenPairingSettings =
             if (connectedDevice != null && onOpenPairingSettings != null) {
                 { onOpenPairingSettings(connectedDevice) }

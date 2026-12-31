@@ -6,12 +6,10 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
@@ -40,6 +38,7 @@ import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
@@ -89,7 +88,6 @@ import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
-import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichPayload
 import dev.zophop.data.ChatTransferState
 import dev.zophop.data.PeerProfileImageStore
@@ -121,6 +119,7 @@ internal fun ChatDetailScaffoldTopBar(
     onRefreshDeviceStatus: (() -> Unit)?,
     onOpenDeliveryPolicy: (() -> Unit)?,
     onOpenChatSettings: (() -> Unit)? = null,
+    onOpenCallSettings: (() -> Unit)? = null,
     onOpenPairingSettings: (() -> Unit)? = null,
     onStartVoiceCall: (() -> Unit)? = null,
     onStartVideoCall: (() -> Unit)? = null,
@@ -143,6 +142,7 @@ internal fun ChatDetailScaffoldTopBar(
     onSelectTextMessage: (String) -> Unit,
     onShowMessageInfo: (ChatMessageEntity) -> Unit,
     onSaveMediaMessage: ((ChatRichPayload) -> Unit)? = null,
+    onPushToImmich: ((List<Pair<ChatMessageEntity, ChatRichPayload>>) -> Unit)? = null,
     onRetryMessage: (String) -> Unit,
     onCancelQueuedMessage: ((String) -> Unit)?,
     onDeleteMessages: (List<String>) -> Unit,
@@ -187,6 +187,7 @@ internal fun ChatDetailScaffoldTopBar(
                         onSelectTextMessage = onSelectTextMessage,
                         onShowMessageInfo = onShowMessageInfo,
                         onSaveMediaMessage = onSaveMediaMessage,
+                        onPushToImmich = onPushToImmich,
                         onRetryMessage = onRetryMessage,
                         onCancelQueuedMessage = onCancelQueuedMessage,
                         onDeleteMessages = onDeleteMessages,
@@ -228,6 +229,7 @@ internal fun ChatDetailScaffoldTopBar(
                     onRefreshDeviceStatus = onRefreshDeviceStatus,
                     onOpenDeliveryPolicy = onOpenDeliveryPolicy,
                     onOpenChatSettings = onOpenChatSettings,
+                    onOpenCallSettings = onOpenCallSettings,
                     onOpenPairingSettings = onOpenPairingSettings,
                     onStartVoiceCall = onStartVoiceCall,
                     onStartVideoCall = onStartVideoCall,
@@ -281,6 +283,45 @@ internal fun ChatTextSelectionTopBar(
     )
 }
 
+private val SELECTION_MEDIA_PAYLOAD_TYPES =
+    setOf(
+        ChatMessageType.AUDIO,
+        ChatMessageType.PHOTO,
+        ChatMessageType.VIDEO,
+        ChatMessageType.FILE,
+        ChatMessageType.CONTACT,
+        ChatMessageType.LOCATION,
+    )
+
+private fun extractSingleMediaPayload(single: ChatMessageEntity?): ChatRichPayload? {
+    val msg = single?.takeIf { !it.isDeleted } ?: return null
+    if (msg.messageType.uppercase() !in SELECTION_MEDIA_PAYLOAD_TYPES) return null
+    return parsePayloadCached(msg.payloadJson)?.takeIf { it.mediaId.isNotBlank() }
+}
+
+private fun collectPushableImmichItems(
+    selectedMessages: List<ChatMessageEntity>,
+): List<Pair<ChatMessageEntity, ChatRichPayload>> =
+    selectedMessages.mapNotNull { msg ->
+        val isPhotoOrVideo =
+            msg.messageType.equals(ChatMessageType.PHOTO, ignoreCase = true) ||
+                msg.messageType.equals(ChatMessageType.VIDEO, ignoreCase = true)
+        if (!msg.isDeleted && isPhotoOrVideo && ChatTransferState.isMediaTransferComplete(msg)) {
+            parsePayloadCached(msg.payloadJson)
+                ?.takeIf { it.mediaId.isNotBlank() }
+                ?.let { payload -> msg to payload }
+        } else {
+            null
+        }
+    }
+
+private fun isEditableSingleTextMessage(singleMessage: ChatMessageEntity?): Boolean =
+    singleMessage != null &&
+        singleMessage.direction == dev.zophop.data.ChatDirection.OUTGOING &&
+        !singleMessage.isDeleted &&
+        singleMessage.messageType.equals(ChatMessageType.TEXT, ignoreCase = true) &&
+        singleMessage.sourceType != "WORKFLOW"
+
 @Suppress("LongParameterList")
 @Composable
 internal fun ChatDetailSelectionTopBarSlot(
@@ -291,6 +332,7 @@ internal fun ChatDetailSelectionTopBarSlot(
     onSelectTextMessage: (String) -> Unit,
     onShowMessageInfo: (ChatMessageEntity) -> Unit,
     onSaveMediaMessage: ((ChatRichPayload) -> Unit)?,
+    onPushToImmich: ((List<Pair<ChatMessageEntity, ChatRichPayload>>) -> Unit)? = null,
     onRetryMessage: (String) -> Unit,
     onCancelQueuedMessage: ((String) -> Unit)?,
     onDeleteMessages: (List<String>) -> Unit,
@@ -300,33 +342,14 @@ internal fun ChatDetailSelectionTopBarSlot(
 ) {
     val single = selectedMessages.singleOrNull()
     val isSingleAudio = single?.messageType.equals(ChatMessageType.AUDIO, ignoreCase = true)
-
-    val mediaPayloadTypes =
-        setOf(
-            ChatMessageType.AUDIO,
-            ChatMessageType.PHOTO,
-            ChatMessageType.VIDEO,
-            ChatMessageType.FILE,
-            ChatMessageType.CONTACT,
-            ChatMessageType.LOCATION,
-        )
-    val singleMediaPayload =
-        single
-            ?.takeIf { !it.isDeleted }
-            ?.let { msg ->
-                val type = msg.messageType.uppercase()
-                if (type in mediaPayloadTypes) {
-                    ChatRichContentCodec.parsePayload(msg.payloadJson)
-                } else {
-                    null
-                }
-            }?.takeIf { it.mediaId.isNotBlank() }
+    val singleMediaPayload = extractSingleMediaPayload(single)
 
     val hasNonDeleted = selectedMessages.any { !it.isDeleted }
     val hasIncompleteOrFailedFile =
         selectedMessages.any { msg ->
             !msg.isDeleted && !ChatTransferState.isMediaTransferComplete(msg)
         }
+    val pushableImmichItems = collectPushableImmichItems(selectedMessages)
     val allowForwardAndShare = hasNonDeleted && !hasIncompleteOrFailedFile
     val hasCopyableText =
         selectedMessages.any {
@@ -395,6 +418,12 @@ internal fun ChatDetailSelectionTopBarSlot(
             } else {
                 null
             },
+        onPushToImmich =
+            if (pushableImmichItems.isNotEmpty()) {
+                onPushToImmich?.let { pushFn -> { pushFn(pushableImmichItems) } }
+            } else {
+                null
+            },
         onMessageInfo = { selectedMessages.firstOrNull()?.let(onShowMessageInfo) },
         onRetry = { selectedMessages.firstOrNull()?.let { onRetryMessage(it.id) } },
         onCancelQueued =
@@ -422,6 +451,7 @@ internal fun ChatSelectionTopBar(
     allowCopy: Boolean = true,
     allowCopyAndShare: Boolean = true,
     onSaveMedia: (() -> Unit)? = null,
+    onPushToImmich: (() -> Unit)? = null,
     onMessageInfo: () -> Unit,
     onRetry: () -> Unit,
     onCancelQueued: (() -> Unit)? = null,
@@ -506,6 +536,18 @@ internal fun ChatSelectionTopBar(
                         )
                     }
                 }
+                if (onPushToImmich != null) {
+                    IconButton(
+                        onClick = onPushToImmich,
+                        modifier = compactIconButtonModifier,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CloudUpload,
+                            contentDescription = "Push to Immich",
+                            modifier = compactIconModifier,
+                        )
+                    }
+                }
                 if (allowCopyAndShare) {
                     IconButton(
                         onClick = onShare,
@@ -560,6 +602,7 @@ internal fun ChatSelectionTopBar(
                     onEditMessage = onEditMessage,
                     onShareExternally = onShareExternally,
                     onSaveMedia = onSaveMedia,
+                    onPushToImmich = onPushToImmich,
                     onMessageInfo = onMessageInfo,
                     onCancelQueued = onCancelQueued,
                 )
@@ -584,6 +627,7 @@ private fun ChatSelectionOverflowMenu(
     onEditMessage: ((ChatMessageEntity) -> Unit)? = null,
     onShareExternally: () -> Unit,
     onSaveMedia: (() -> Unit)?,
+    onPushToImmich: (() -> Unit)? = null,
     onMessageInfo: () -> Unit,
     onCancelQueued: (() -> Unit)?,
 ) {
@@ -600,14 +644,8 @@ private fun ChatSelectionOverflowMenu(
         modifier = Modifier.widthIn(min = 240.dp, max = 288.dp),
     ) {
         ChatMenuSectionLabel("Message actions")
-        val canEditSingle =
-            singleMessage != null &&
-                onEditMessage != null &&
-                singleMessage.direction == dev.zophop.data.ChatDirection.OUTGOING &&
-                !singleMessage.isDeleted &&
-                singleMessage.messageType.equals(ChatMessageType.TEXT, ignoreCase = true) &&
-                singleMessage.sourceType != "WORKFLOW"
-        if (canEditSingle) {
+        val editableSingle = singleMessage?.takeIf { onEditMessage != null && isEditableSingleTextMessage(it) }
+        if (editableSingle != null && onEditMessage != null) {
             ChatOverflowMenuRow(
                 icon = Icons.Outlined.Edit,
                 label = "Edit message",
@@ -615,7 +653,7 @@ private fun ChatSelectionOverflowMenu(
                 iconTint = cs.primary,
                 onClick = {
                     onDismiss()
-                    onEditMessage(singleMessage)
+                    onEditMessage(editableSingle)
                 },
             )
         }
@@ -667,6 +705,18 @@ private fun ChatSelectionOverflowMenu(
                 onClick = {
                     onDismiss()
                     onSaveMedia()
+                },
+            )
+        }
+        if (onPushToImmich != null) {
+            ChatOverflowMenuRow(
+                icon = Icons.Outlined.CloudUpload,
+                label = "Push to Immich",
+                badgeContainer = cs.primaryContainer.copy(alpha = 0.7f),
+                iconTint = cs.primary,
+                onClick = {
+                    onDismiss()
+                    onPushToImmich()
                 },
             )
         }
@@ -790,6 +840,7 @@ internal fun ChatDetailTopBar(
     onRefreshDeviceStatus: (() -> Unit)?,
     onOpenDeliveryPolicy: (() -> Unit)?,
     onOpenChatSettings: (() -> Unit)? = null,
+    onOpenCallSettings: (() -> Unit)? = null,
     onOpenPairingSettings: (() -> Unit)? = null,
     onStartVoiceCall: (() -> Unit)? = null,
     onStartVideoCall: (() -> Unit)? = null,
@@ -851,10 +902,8 @@ internal fun ChatDetailTopBar(
         }
 
     var showOverflowMenu by remember { mutableStateOf(false) }
-    val effectiveIsRefreshing =
-        connectedDevice != null && (isRefreshingDeviceProvider?.invoke() ?: isRefreshingDevice)
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Box(modifier = Modifier.fillMaxWidth()) {
         TopAppBar(
             title = {
                 Row(
@@ -1124,6 +1173,7 @@ internal fun ChatDetailTopBar(
                             },
                         )
                         if (connectedDevice != null && onRefreshDeviceStatus != null) {
+                            val effectiveIsRefreshing = isRefreshingDeviceProvider?.invoke() ?: isRefreshingDevice
                             ChatOverflowMenuRow(
                                 icon = Icons.Outlined.Refresh,
                                 label = if (effectiveIsRefreshing) "Refreshing…" else "Refresh",
@@ -1177,6 +1227,18 @@ internal fun ChatDetailTopBar(
                                     },
                                 )
                             }
+                            if (onOpenCallSettings != null) {
+                                ChatOverflowMenuRow(
+                                    icon = Icons.Outlined.Call,
+                                    label = "Call settings",
+                                    badgeContainer = cs.surfaceContainerHighest,
+                                    iconTint = cs.onSurfaceVariant,
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onOpenCallSettings()
+                                    },
+                                )
+                            }
                         }
                         HorizontalDivider(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -1201,10 +1263,13 @@ internal fun ChatDetailTopBar(
                     containerColor = MaterialTheme.colorScheme.surfaceContainer,
                 ),
         )
+        val showRefreshLoader =
+            connectedDevice != null && (isRefreshingDeviceProvider?.invoke() ?: isRefreshingDevice)
         androidx.compose.animation.AnimatedVisibility(
-            visible = effectiveIsRefreshing,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
+            visible = showRefreshLoader,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             LinearProgressIndicator(
                 modifier =

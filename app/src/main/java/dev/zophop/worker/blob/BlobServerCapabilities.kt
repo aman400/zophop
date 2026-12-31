@@ -45,12 +45,10 @@ object BlobServerCapabilities {
 
         val authToken =
             credentialRepository
-                .getAllCredentials()
+                .getCredentialsByType(CredentialType.BLOB_AUTH)
                 .firstOrNull { cred ->
                     val serverUrl = cred.dataMap["serverUrl"].orEmpty().trim().trimEnd('/')
-                    cred.type == CredentialType.BLOB_AUTH &&
-                        serverUrl.isNotBlank() &&
-                        safeUrl.startsWith(serverUrl, ignoreCase = true)
+                    serverUrl.isNotBlank() && safeUrl.startsWith(serverUrl, ignoreCase = true)
                 }?.dataMap?.get("token")?.trim()?.takeIf { it.isNotBlank() }
 
         val supported =

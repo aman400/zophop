@@ -94,7 +94,6 @@ import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
 import dev.zophop.domain.engine.plugin.ExternalPluginRegistry
 import dev.zophop.domain.engine.toNodeExecutionSteps
 import dev.zophop.domain.model.NodeType
-import dev.zophop.domain.model.Precondition
 import dev.zophop.domain.model.Workflow
 import dev.zophop.domain.model.WorkflowNode
 import dev.zophop.domain.model.generateShortWorkflowId
@@ -252,6 +251,55 @@ fun WorkflowsListScreen(
                 )
             }
 
+            val cardHost =
+                remember(onToggleWorkflow, onRunManualWorkflow, onEditWorkflow, onViewLogs, onViewQueue) {
+                    object : WorkflowCardHost {
+                        override fun onToggle(workflowId: String, enabled: Boolean) {
+                            onToggleWorkflow?.invoke(workflowId, enabled)
+                        }
+
+                        override fun onRunManual(workflow: Workflow) {
+                            onRunManualWorkflow?.invoke(workflow)
+                        }
+
+                        override fun onEdit(workflow: Workflow) = onEditWorkflow(workflow)
+
+                        override fun onViewLogs(workflow: Workflow) {
+                            if (onViewLogs != null) {
+                                onViewLogs(workflow)
+                            } else {
+                                selectedWorkflowLogsInitialTab = 0
+                                selectedWorkflowForLogs = workflow
+                            }
+                        }
+
+                        override fun onViewQueue(workflow: Workflow) {
+                            if (onViewQueue != null) {
+                                onViewQueue(workflow)
+                            } else if (onViewLogs != null) {
+                                onViewLogs(workflow)
+                            } else {
+                                selectedWorkflowLogsInitialTab = 1
+                                selectedWorkflowForLogs = workflow
+                            }
+                        }
+
+                        override fun onDelete(workflow: Workflow) {
+                            pendingDeleteWorkflow = workflow
+                        }
+                    }
+                }
+            val cardWidgets =
+                remember(filteredWorkflows, queuedWorkflowIds, availableExternalTypeIds) {
+                    filteredWorkflows.map { workflow ->
+                        WorkflowCardWidget(
+                            workflow = workflow,
+                            isQueued = workflow.id in queuedWorkflowIds,
+                            missingPluginCount = countMissingExternalPlugins(workflow, availableExternalTypeIds),
+                        )
+                    }
+                }
+
             LazyColumn(
                 modifier =
                     Modifier
@@ -311,42 +359,12 @@ fun WorkflowsListScreen(
                         WorkflowFilteredEmptyCard(onResetFilters = resetAllControls)
                     }
                 } else {
-                    items(filteredWorkflows, key = { it.id }) { workflow ->
-                        val missingPluginCount =
-                            remember(workflow, availableExternalTypeIds) {
-                                countMissingExternalPlugins(workflow, availableExternalTypeIds)
-                            }
-                        WorkflowCardItem(
-                            workflow = workflow,
-                            isQueued = workflow.id in queuedWorkflowIds,
-                            missingPluginCount = missingPluginCount,
-                            onToggle = { enabled ->
-                                onToggleWorkflow?.invoke(workflow.id, enabled)
-                            },
-                            onRunManual = {
-                                onRunManualWorkflow?.invoke(workflow)
-                            },
-                            onEdit = { onEditWorkflow(workflow) },
-                            onViewLogs = {
-                                if (onViewLogs != null) {
-                                    onViewLogs(workflow)
-                                } else {
-                                    selectedWorkflowLogsInitialTab = 0
-                                    selectedWorkflowForLogs = workflow
-                                }
-                            },
-                            onViewQueue = {
-                                if (onViewQueue != null) {
-                                    onViewQueue(workflow)
-                                } else if (onViewLogs != null) {
-                                    onViewLogs(workflow)
-                                } else {
-                                    selectedWorkflowLogsInitialTab = 1
-                                    selectedWorkflowForLogs = workflow
-                                }
-                            },
-                            onDelete = { pendingDeleteWorkflow = workflow },
-                        )
+                    items(
+                        items = cardWidgets,
+                        key = { it.key },
+                        contentType = { it.contentType },
+                    ) { widget ->
+                        widget.Content(cardHost)
                     }
                 }
             }
@@ -1688,24 +1706,12 @@ private fun QueuedMessageCard(
     }
 }
 
-private fun collectWorkflowNodeTypes(nodes: List<WorkflowNode>): Set<String> =
-    buildSet {
-        nodes.forEach { node ->
-            if (node.type.isNotBlank()) add(node.type)
-            node.preconditions.forEach { prec ->
-                if (prec is Precondition.ChainCheck) {
-                    addAll(collectWorkflowNodeTypes(prec.nodes))
-                }
-            }
-        }
-    }
-
 internal fun countMissingExternalPlugins(
     workflow: Workflow,
     availableExternalTypeIds: Set<String>?,
 ): Int {
     if (availableExternalTypeIds == null) return 0
-    return collectWorkflowNodeTypes(workflow.nodes).count { type ->
+    return dev.zophop.core.ui.workflows.countMissingWorkflowPlugins(workflow) { type ->
         ExternalPluginRegistry.isNodeTypeMissingExternalPlugin(type, availableExternalTypeIds)
     }
 }

@@ -2,8 +2,8 @@
 
 This directory provides a lightweight **Docker Compose** setup for running:
 - **`coturn`** as a private **STUN/TURN/TURNS media relay server** for ZopHop P2P audio and video calls,
-- **`wss-relay`** as a tiny zero-knowledge **E2EE WebSocket signaling relay** (`/p2p/v1/relay`) behind Caddy for off-LAN / CGNAT call & chat signaling without Tailscale or 3rd-party push apps,
-- **`zophop-server`** (`deploy/zophop-server/`) behind Caddy — modular ZopHop Server with feature toggles (`BLOB_ENABLED`, `BACKUP_ENABLED`) for resumable encrypted P2P file transfers and zero-knowledge **Cloud & Chat Backups** (per-user tokens, S3/MinIO presigned URLs, per-user quotas, SMTP email recovery),
+- **`wss-relay`** as a tiny zero-knowledge **E2EE WebSocket signaling relay** (`/p2p/v1/relay`) behind Caddy for off-LAN / CGNAT call & chat signaling without Tailscale or 3rd-party push apps (runs the unified `zophop` binary in stateless `read_only` relay-only mode),
+- **`zophop-server`** (`deploy/zophop-server/`) behind Caddy — modular ZopHop Server with feature toggles (`BLOB_ENABLED`, `BACKUP_ENABLED`, `RELAY_ENABLED`) for resumable encrypted P2P file transfers and zero-knowledge **Cloud & Chat Backups** (per-user tokens, S3/MinIO presigned URLs, per-user quotas, SMTP email recovery),
 - **`minio`** as the default self-hosted S3-compatible object store for backups (or point `S3_ENDPOINT`/`S3_BUCKET` at AWS S3, Cloudflare R2, or Backblaze B2), and
 - **`caddy`** + **`cert-sync`** for automatic Let's Encrypt TLS provisioning and `coturn` certificate renewal restarts.
 
@@ -19,7 +19,7 @@ It is tuned specifically for **1 GB RAM / 1 vCPU** servers (7 containers in `doc
    - `stun:` / `turn:` on `3478` (UDP & TCP)
    - `turns:` (TURN over TLS) on `5349` (TCP)
    - Relayed RTP media on `49152–49251` (UDP)
-4. **`wss-relay`** (`FROM scratch` Go binary, `~4–8 MB` RSS) blindly routes AES-256-GCM encrypted & HMAC-signed [`P2pEnvelope`](../../plugins/p2p/src/main/java/dev/zophop/plugin/p2p/P2pModels.kt) frames between paired peers by `targetPeerId`, with a short-TTL (`120s`) in-memory buffer for peers momentarily switching networks.
+4. **`wss-relay`** (unified `FROM scratch` Go binary in stateless `read_only` relay-only mode, `~4–8 MB` RSS) blindly routes AES-256-GCM encrypted & HMAC-signed [`P2pEnvelope`](../../plugins/p2p/src/main/java/dev/zophop/plugin/p2p/P2pModels.kt) frames between paired peers by `targetPeerId`, with a short-TTL (`120s`) in-memory buffer for peers momentarily switching networks.
 
 *(If you also want out-of-band Doze wake alerts when a peer app was force-stopped, you can optionally link any existing `ntfy` or `Gotify` delivery node from the Workflows tab in **Settings → P2P Voice Calls → Call Wake Ping Relay**.)*
 
@@ -107,7 +107,7 @@ cp turnserver.conf.example turnserver.conf
 
 ## Step 3: Start & Monitor
 
-`wss-relay` (`ghcr.io/aman400/wss-relay:latest`) and `zophop-server` (`ghcr.io/aman400/zophop:latest`) use prebuilt multi-arch images (`linux/amd64` & `linux/arm64`) published to GitHub Packages on every release tag, so no Go toolchain or image build is needed on your 1 GB VPS:
+`wss-relay` (stateless relay-only mode) and `zophop-server` both use the unified `ghcr.io/aman400/zophop:latest` prebuilt multi-arch image (`linux/amd64` & `linux/arm64`) published to GitHub Packages on every release tag, so no Go toolchain or image build is needed on your 1 GB VPS:
 
 ```bash
 docker compose pull
@@ -273,4 +273,81 @@ SMTP_FROM=ZopHop Backup <backup@yourdomain.com>
   ```bash
   docker exec zophop-server /zophop-server -set-quota alice:21474836480
   ```
+
+---
+
+## Reverse Proxy (Caddy & Traefik)
+
+Run everything with `docker compose up -d`, or start only the servers you need:
+- **Calls only (STUN/TURN + Relay):** `docker compose up -d caddy cert-sync coturn wss-relay`
+- **Backups & Large Files only:** `docker compose up -d caddy zophop-server minio`
+- **Push Wake Pings only:** `docker compose up -d caddy ntfy`
+- **Single-Instance (Relay + ZopHop Server together):** Set `RELAY_ENABLED=true` and `RELAY_AUTH_TOKEN` in `.env`, skip `wss-relay`, and run `docker compose up -d caddy zophop-server minio`. `zophop-server:8081` serves `wss://$ZOPHOP_DOMAIN/p2p/v1/relay` on the same domain & port (no separate relay router needed).
+
+### Option A: Built-in Caddy (Recommended)
+Caddy is included by default (`deploy/conf/Caddyfile`) and handles Let's Encrypt HTTPS automatically:
+- `TURN_DOMAIN` → `wss-relay:8080` (`/p2p/v1/relay`)
+- `NTFY_DOMAIN` → `ntfy:80`
+- `ZOPHOP_DOMAIN` → `zophop-server:8081` (and presigned `/{S3_BUCKET}/*` requests → `minio:9000`)
+
+`cert-sync` automatically copies Caddy's certificates for `coturn` (port `5349`).
+
+### Option B: Traefik
+If you already run Traefik on an external Docker network (e.g. `proxy`), add a `docker-compose.traefik.yml` override to disable Caddy and route via labels:
+
+```yaml
+networks:
+  proxy:
+    external: true
+
+services:
+  caddy:
+    profiles: ["disabled"]
+
+  wss-relay:
+    networks: [default, proxy]
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=proxy"
+      - "traefik.http.routers.zophop-relay.rule=Host(`${TURN_DOMAIN}`) && PathPrefix(`/p2p/v1/relay`)"
+      - "traefik.http.routers.zophop-relay.tls.certresolver=letsencrypt"
+      - "traefik.http.services.zophop-relay.loadbalancer.server.port=8080"
+
+  ntfy:
+    networks: [default, proxy]
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=proxy"
+      - "traefik.http.routers.zophop-ntfy.rule=Host(`${NTFY_DOMAIN}`)"
+      - "traefik.http.routers.zophop-ntfy.tls.certresolver=letsencrypt"
+      - "traefik.http.services.zophop-ntfy.loadbalancer.server.port=80"
+
+  zophop-server:
+    networks: [default, proxy]
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=proxy"
+      - "traefik.http.routers.zophop-server.rule=Host(`${ZOPHOP_DOMAIN}`)"
+      - "traefik.http.routers.zophop-server.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.zophop-server.priority=10"
+      - "traefik.http.services.zophop-server.loadbalancer.server.port=8081"
+
+  minio:
+    networks: [default, proxy]
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=proxy"
+      - "traefik.http.routers.zophop-s3.rule=Host(`${ZOPHOP_DOMAIN}`) && PathPrefix(`/${S3_BUCKET:-zophop-backups}/`) && Method(`GET`,`HEAD`,`PUT`) && QueryRegexp(`X-Amz-Signature`, `.+`)"
+      - "traefik.http.routers.zophop-s3.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.zophop-s3.priority=20"
+      - "traefik.http.services.zophop-s3.loadbalancer.server.port=9000"
+```
+
+Start with:
+```bash
+docker compose -f docker-compose.yml -f docker-compose.traefik.yml up -d
+```
+
+*Tip: If you need `turns:` (port `5349`) with Traefik, use `ldez/traefik-certs-dumper` to export certs from `acme.json` into `turn_certs`.*
+
 

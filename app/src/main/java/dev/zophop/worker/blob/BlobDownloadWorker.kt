@@ -12,6 +12,7 @@ import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatMediaStore
 import dev.zophop.data.ChatRepository
 import dev.zophop.data.ChatRichContentCodec
+import dev.zophop.data.ChatTransferState
 import dev.zophop.data.CredentialRepository
 import dev.zophop.data.SettingsRepository
 import dev.zophop.domain.model.CredentialType
@@ -253,12 +254,11 @@ class BlobDownloadWorker
 
         private suspend fun resolveAuthToken(blobUrl: String): String? {
             val normalizedTarget = blobUrl.trimEnd('/')
-            return credentialRepository.getAllCredentials()
+            return credentialRepository
+                .getCredentialsByType(CredentialType.BLOB_AUTH)
                 .firstOrNull { cred ->
                     val serverUrl = cred.dataMap["serverUrl"].orEmpty().trim().trimEnd('/')
-                    cred.type == CredentialType.BLOB_AUTH &&
-                        serverUrl.isNotBlank() &&
-                        normalizedTarget.startsWith(serverUrl, ignoreCase = true)
+                    serverUrl.isNotBlank() && normalizedTarget.startsWith(serverUrl, ignoreCase = true)
                 }?.dataMap?.get("token")?.trim()?.takeIf { it.isNotBlank() }
         }
 
@@ -271,6 +271,13 @@ class BlobDownloadWorker
             if (messageId.isBlank()) return
             val existing = chatRepository.getMessageById(messageId) ?: return
             val payload = ChatRichContentCodec.parsePayload(existing.payloadJson) ?: return
+            val existingNorm = ChatTransferState.normalizeStatus(payload.transferStatus)
+            val targetNorm = ChatTransferState.normalizeStatus(status)
+            if (existingNorm in ChatTransferState.COMPLETED_STATUSES &&
+                targetNorm !in ChatTransferState.COMPLETED_STATUSES
+            ) {
+                return
+            }
             if (payload.transferStatus != status) {
                 val updated = payload.copy(transferStatus = status)
                 chatRepository.updateMessagePayloadJson(messageId, ChatRichContentCodec.encodePayload(updated))

@@ -151,6 +151,19 @@ class CallVideoSurfaceView(
         }
     }
 
+    fun setScalingType(fitToScreen: Boolean) {
+        if (!isInitialized) return
+        val scalingType =
+            if (fitToScreen) {
+                RendererCommon.ScalingType.SCALE_ASPECT_FIT
+            } else {
+                RendererCommon.ScalingType.SCALE_ASPECT_FILL
+            }
+        runCatching {
+            surfaceRenderer?.setScalingType(scalingType)
+        }
+    }
+
     fun release() {
         if (!isInitialized) return
         isInitialized = false

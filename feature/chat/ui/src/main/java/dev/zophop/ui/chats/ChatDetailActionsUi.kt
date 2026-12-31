@@ -75,13 +75,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.zophop.core.ui.chat.widgets.parseChatPayloadCached
 import dev.zophop.core.ui.formatFullDateTime
 import dev.zophop.core.ui.formatShortDateTime
 import dev.zophop.core.ui.rememberUse24HourTime
 import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
-import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.domain.engine.executors.ChatContextualAction
 import dev.zophop.domain.engine.executors.ChatContextualActionType
@@ -542,7 +542,7 @@ private fun MessageInfoMetadataRows(
         )
     }
     if (message.messageType.equals(ChatMessageType.AUDIO, ignoreCase = true)) {
-        ChatRichContentCodec.parsePayload(message.payloadJson)?.let { audioPayload ->
+        parseChatPayloadCached(message.payloadJson)?.let { audioPayload ->
             MessageInfoDetailRow(
                 label = "Duration",
                 value = ChatRichContentFormatter.formatAudioDuration(audioPayload.durationMs),

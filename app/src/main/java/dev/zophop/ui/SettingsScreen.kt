@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Download
@@ -91,8 +93,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.zophop.BuildConfig
-import dev.zophop.core.ui.AppThemeMode
-import dev.zophop.core.ui.AppThemePalette
 import dev.zophop.core.ui.AppTimeFormat
 import dev.zophop.core.ui.components.BiometricAuthHelper
 import dev.zophop.core.ui.components.KEY_NOTIF_PERMISSION_REQUESTED
@@ -112,7 +112,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @Suppress("LongParameterList", "LongMethod", "CyclomaticComplexMethod")
-private enum class SettingsGroup(
+internal enum class SettingsGroup(
     val title: String,
     val subtitle: String,
 ) {
@@ -145,9 +145,10 @@ fun SettingsScreen(
     searchQuery: String = "",
     onClearSearch: (() -> Unit)? = null,
     onOpenChatSettings: () -> Unit = {},
+    onOpenCallSettings: () -> Unit = {},
     onOpenCredentials: () -> Unit = {},
 ) {
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.settingsUiState.collectAsState()
     val discoveredPlugins by viewModel.discoveredPlugins.collectAsState()
     val context = LocalContext.current
 
@@ -255,6 +256,73 @@ fun SettingsScreen(
         )
     }
 
+    val sectionHost =
+        remember(viewModel, context, renderPermissionsSection, onOpenChatSettings, onOpenCallSettings) {
+            object : SettingsSectionHost {
+                override val chatRepository = viewModel.chatRepository
+                override val renderPermissionsSection = renderPermissionsSection
+
+                override fun onToggleWorkflowNotifications(enabled: Boolean) =
+                    viewModel.toggleShowWorkflowNotifications(enabled)
+
+                override fun onRequestWorkflowAlertsWithoutPermission() =
+                    onRequestWorkflowAlertsWithoutPermission()
+
+                override fun onDisablePendingAlerts() {
+                    pendingEnableWorkflowNotifications = false
+                }
+
+                override fun onUpdateMaxParallelExecutions(value: Int) =
+                    viewModel.updateMaxParallelExecutions(value)
+
+                override fun onUpdateMaxExecutionQueueSize(value: Int) =
+                    viewModel.updateMaxExecutionQueueSize(value)
+
+                override fun onUpdateExpiryMinutes(value: String) =
+                    viewModel.updateExpiryMinutes(value)
+
+                override fun onUpdateThemeMode(modeId: String) =
+                    viewModel.updateThemeMode(modeId)
+
+                override fun onUpdateThemePalette(paletteId: String) =
+                    viewModel.updateThemePalette(paletteId)
+
+                override fun onUpdateTimeFormat(formatId: String) =
+                    viewModel.updateTimeFormat(formatId)
+
+                override fun onToggleVaultLock(enabled: Boolean) =
+                    authenticateSecurityToggle(enabled)
+
+                override fun onOpenChatSettings() = onOpenChatSettings()
+
+                override fun onOpenCallSettings() = onOpenCallSettings()
+
+                override fun onOpenBackup() {
+                    showCloudBackupDialog = true
+                }
+
+                override fun onOpenStorage() {
+                    showStorageManagerDialog = true
+                }
+
+                override fun onVisitWebsite() = openWebsite(context)
+            }
+        }
+
+    val searchWidgets =
+        remember(trimmedQuery, matches, uiState, discoveredPlugins, hasNotificationPermission) {
+            if (trimmedQuery.isEmpty()) {
+                emptyList()
+            } else {
+                SettingsSectionRegistry.widgetsForSearch(
+                    matches = matches,
+                    uiState = uiState,
+                    discoveredPlugins = discoveredPlugins,
+                    hasNotificationPermission = hasNotificationPermission,
+                )
+            }
+        }
+
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             modifier =
@@ -263,52 +331,50 @@ fun SettingsScreen(
                     .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item(key = "settings_top_spacer") { Spacer(modifier = Modifier.height(12.dp)) }
+            item(key = "settings_top_spacer", contentType = "spacer") { Spacer(modifier = Modifier.height(12.dp)) }
 
             if (trimmedQuery.isEmpty()) {
                 settingsRootMenuItems(
                     onSelectGroup = { activeGroup = it },
                     onOpenChatSettings = onOpenChatSettings,
+                    onOpenCallSettings = onOpenCallSettings,
                     onOpenBackup = { showCloudBackupDialog = true },
                     onOpenStorage = { showStorageManagerDialog = true },
                 )
             } else {
-                settingsSearchResultItems(
-                    query = trimmedQuery,
-                    matches = matches,
-                    uiState = uiState,
-                    viewModel = viewModel,
-                    discoveredPlugins = discoveredPlugins,
-                    hasNotificationPermission = hasNotificationPermission,
-                    onClearSearch = onClearSearch,
-                    onOpenChatSettings = onOpenChatSettings,
-                    onOpenBackup = { showCloudBackupDialog = true },
-                    onOpenStorage = { showStorageManagerDialog = true },
-                    onRequestWorkflowAlertsWithoutPermission = onRequestWorkflowAlertsWithoutPermission,
-                    onDisablePendingAlerts = { pendingEnableWorkflowNotifications = false },
-                    onToggleVaultLock = { authenticateSecurityToggle(it) },
-                    renderPermissionsSection = renderPermissionsSection,
-                    onVisitWebsite = { openWebsite(context) },
-                )
+                if (!matches.hasAny) {
+                    item(key = "settings_search_empty", contentType = "search_empty") {
+                        SettingsSearchEmptyCard(query = trimmedQuery, onClearSearch = onClearSearch)
+                    }
+                }
+                items(
+                    items = searchWidgets,
+                    key = { it.key },
+                    contentType = { it.contentType },
+                ) { widget ->
+                    widget.Content(sectionHost)
+                }
             }
 
-            item { Spacer(modifier = Modifier.height(32.dp)) }
+            item(key = "settings_bottom_spacer", contentType = "spacer") { Spacer(modifier = Modifier.height(32.dp)) }
         }
     }
 
     activeGroup?.let { group ->
+        val groupWidgets =
+            remember(group, uiState, discoveredPlugins, hasNotificationPermission) {
+                SettingsSectionRegistry.widgetsForGroup(
+                    group = group,
+                    uiState = uiState,
+                    discoveredPlugins = discoveredPlugins,
+                    hasNotificationPermission = hasNotificationPermission,
+                )
+            }
         SettingsGroupDetailDialog(
             group = group,
-            uiState = uiState,
-            viewModel = viewModel,
-            discoveredPlugins = discoveredPlugins,
-            hasNotificationPermission = hasNotificationPermission,
+            widgets = groupWidgets,
+            host = sectionHost,
             onDismiss = { activeGroup = null },
-            onRequestWorkflowAlertsWithoutPermission = onRequestWorkflowAlertsWithoutPermission,
-            onDisablePendingAlerts = { pendingEnableWorkflowNotifications = false },
-            onToggleVaultLock = { authenticateSecurityToggle(it) },
-            renderPermissionsSection = renderPermissionsSection,
-            onVisitWebsite = { openWebsite(context) },
         )
     }
 
@@ -317,8 +383,6 @@ fun SettingsScreen(
             backupBridge = viewModel.backupBridge,
             backupService = viewModel.backupService,
             availableCredentials = credentials,
-            defaultRelayUrl = uiState.p2pRelayUrl,
-            defaultRelayToken = uiState.p2pRelayToken,
             onOpenCredentials = {
                 showCloudBackupDialog = false
                 onOpenCredentials()
@@ -348,11 +412,12 @@ fun SettingsScreen(
     }
 }
 
-private data class SettingsSearchMatches(
+internal data class SettingsSearchMatches(
     val showExecutionAlerts: Boolean,
     val showTheme: Boolean,
     val showTimeFormat: Boolean,
     val showChatSettings: Boolean,
+    val showCallSettings: Boolean,
     val showVaultLock: Boolean,
     val showConcurrency: Boolean,
     val showPermissions: Boolean,
@@ -367,6 +432,7 @@ private data class SettingsSearchMatches(
                 showTheme ||
                 showTimeFormat ||
                 showChatSettings ||
+                showCallSettings ||
                 showVaultLock ||
                 showConcurrency ||
                 showPermissions ||
@@ -376,7 +442,7 @@ private data class SettingsSearchMatches(
                 showAbout
 }
 
-private fun computeSettingsSearchMatches(
+internal fun computeSettingsSearchMatches(
     trimmedQuery: String,
     pluginKeywords: String,
 ): SettingsSearchMatches =
@@ -403,7 +469,13 @@ private fun computeSettingsSearchMatches(
             matchesSettingsQuery(
                 trimmedQuery,
                 "Chat & P2P Settings",
-                "smart chat actions sounds p2p device listener port network mode wss signaling relay stun turn wake",
+                "smart chat actions sounds p2p device listener port network mode wss signaling relay",
+            ),
+        showCallSettings =
+            matchesSettingsQuery(
+                trimmedQuery,
+                "Call Settings",
+                "voice video call quality bitrate auto pip screen share stun turn wake",
             ),
         showVaultLock =
             matchesSettingsQuery(
@@ -452,6 +524,7 @@ private fun computeSettingsSearchMatches(
 private fun androidx.compose.foundation.lazy.LazyListScope.settingsRootMenuItems(
     onSelectGroup: (SettingsGroup) -> Unit,
     onOpenChatSettings: () -> Unit,
+    onOpenCallSettings: () -> Unit,
     onOpenBackup: () -> Unit,
     onOpenStorage: () -> Unit,
 ) {
@@ -477,9 +550,18 @@ private fun androidx.compose.foundation.lazy.LazyListScope.settingsRootMenuItems
         SettingsNavigationCard(
             icon = Icons.AutoMirrored.Filled.Chat,
             title = "Chat & P2P Settings",
-            subtitle = "Smart actions, sounds, P2P listener, WSS signaling & STUN/TURN relay",
+            subtitle = "Smart actions, sounds, P2P listener & WSS signaling",
             onClick = onOpenChatSettings,
             testTag = "settings_chat_p2p_card",
+        )
+    }
+    item(key = "settings_call_nav") {
+        SettingsNavigationCard(
+            icon = Icons.Default.Call,
+            title = "Call Settings",
+            subtitle = "Voice & video quality, auto-PiP on screen share, STUN/TURN & wake",
+            onClick = onOpenCallSettings,
+            testTag = "settings_call_card",
         )
     }
     item(key = "settings_group_backup") {
@@ -520,132 +602,13 @@ private fun androidx.compose.foundation.lazy.LazyListScope.settingsRootMenuItems
     }
 }
 
-@Suppress("LongParameterList")
-private fun androidx.compose.foundation.lazy.LazyListScope.settingsSearchResultItems(
-    query: String,
-    matches: SettingsSearchMatches,
-    uiState: MainUiState,
-    viewModel: MainViewModel,
-    discoveredPlugins: List<ExternalPluginServiceInfo>,
-    hasNotificationPermission: Boolean,
-    onClearSearch: (() -> Unit)?,
-    onOpenChatSettings: () -> Unit,
-    onOpenBackup: () -> Unit,
-    onOpenStorage: () -> Unit,
-    onRequestWorkflowAlertsWithoutPermission: () -> Unit,
-    onDisablePendingAlerts: () -> Unit,
-    onToggleVaultLock: (Boolean) -> Unit,
-    renderPermissionsSection: @Composable () -> Unit,
-    onVisitWebsite: () -> Unit,
-) {
-    if (!matches.hasAny) {
-        item(key = "settings_search_empty") {
-            SettingsSearchEmptyCard(query = query, onClearSearch = onClearSearch)
-        }
-    }
-    if (matches.showExecutionAlerts) {
-        item(key = "settings_execution_alerts") {
-            WorkflowExecutionAlertsCard(
-                checked = uiState.showWorkflowNotifications,
-                hasNotificationPermission = hasNotificationPermission,
-                onCheckedChange = { enable ->
-                    onDisablePendingAlerts()
-                    viewModel.toggleShowWorkflowNotifications(enable)
-                },
-                onRequestEnableWithoutPermission = onRequestWorkflowAlertsWithoutPermission,
-            )
-        }
-    }
-    if (matches.showTheme) {
-        item(key = "settings_theme") {
-            SettingsThemeSection(
-                selectedMode = AppThemeMode.fromId(uiState.themeMode),
-                onSelectMode = { mode -> viewModel.updateThemeMode(mode.id) },
-                selectedPalette = AppThemePalette.fromId(uiState.themePalette),
-                onSelectPalette = { palette -> viewModel.updateThemePalette(palette.id) },
-            )
-        }
-    }
-    if (matches.showTimeFormat) {
-        item(key = "settings_time_format") {
-            TimeFormatSettingsCard(
-                selectedFormat = AppTimeFormat.fromId(uiState.timeFormat),
-                onSelectFormat = { format -> viewModel.updateTimeFormat(format.id) },
-            )
-        }
-    }
-    if (matches.showChatSettings) {
-        item(key = "settings_chat_p2p_nav") {
-            SettingsNavigationCard(
-                icon = Icons.AutoMirrored.Filled.Chat,
-                title = "Chat & P2P Settings",
-                subtitle = "Smart actions, sounds, P2P listener, WSS signaling & STUN/TURN relay",
-                onClick = onOpenChatSettings,
-                testTag = "settings_chat_p2p_card",
-            )
-        }
-    }
-    if (matches.showVaultLock) {
-        item(key = "settings_vault_lock") {
-            VaultSecurityLockCard(checked = uiState.lockCredentialsWithBiometric, onCheckedChange = onToggleVaultLock)
-        }
-    }
-    if (matches.showConcurrency) {
-        item(key = "settings_concurrency") {
-            ConcurrencyAndQueueCard(
-                maxParallel = uiState.maxParallelExecutions,
-                onMaxParallelChange = { viewModel.updateMaxParallelExecutions(it) },
-                maxQueue = uiState.maxExecutionQueueSize,
-                onMaxQueueChange = { viewModel.updateMaxExecutionQueueSize(it) },
-                queueTimeoutMinutes = uiState.expiryMinutes.toIntOrNull() ?: 10,
-                onQueueTimeoutMinutesChange = { viewModel.updateExpiryMinutes(it.toString()) },
-            )
-        }
-    }
-    if (matches.showPermissions) {
-        item(key = "settings_permissions") { renderPermissionsSection() }
-    }
-    if (matches.showBackup) {
-        item(key = "settings_backup") {
-            SettingsNavigationCard(
-                icon = Icons.Default.CloudUpload,
-                title = "Backup & Data",
-                subtitle = "Cloud & Chat Backup (ZopHop Server + S3), local .zophopbackup export & import",
-                onClick = onOpenBackup,
-                testTag = "settings_group_backup",
-            )
-        }
-    }
-    if (matches.showStorage) {
-        item(key = "settings_storage") {
-            StorageSettingsCard(
-                chatRepository = viewModel.chatRepository,
-                onOpenFileManager = onOpenStorage,
-            )
-        }
-    }
-    if (matches.showInstalledPlugins) {
-        item(key = "settings_plugins") { InstalledNodePluginsCard(discoveredPlugins = discoveredPlugins) }
-    }
-    if (matches.showAbout) {
-        item(key = "settings_about") { AboutAppCard(onVisitWebsite = onVisitWebsite) }
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsGroupDetailDialog(
     group: SettingsGroup,
-    uiState: MainUiState,
-    viewModel: MainViewModel,
-    discoveredPlugins: List<ExternalPluginServiceInfo>,
-    hasNotificationPermission: Boolean,
+    widgets: List<SettingsSectionWidget>,
+    host: SettingsSectionHost,
     onDismiss: () -> Unit,
-    onRequestWorkflowAlertsWithoutPermission: () -> Unit,
-    onDisablePendingAlerts: () -> Unit,
-    onToggleVaultLock: (Boolean) -> Unit,
-    renderPermissionsSection: @Composable () -> Unit,
-    onVisitWebsite: () -> Unit,
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -682,62 +645,15 @@ private fun SettingsGroupDetailDialog(
                         .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                item { Spacer(modifier = Modifier.height(4.dp)) }
-                when (group) {
-                    SettingsGroup.AUTOMATION_ENGINE -> {
-                        item(key = "group_execution_alerts") {
-                            WorkflowExecutionAlertsCard(
-                                checked = uiState.showWorkflowNotifications,
-                                hasNotificationPermission = hasNotificationPermission,
-                                onCheckedChange = { enable ->
-                                    onDisablePendingAlerts()
-                                    viewModel.toggleShowWorkflowNotifications(enable)
-                                },
-                                onRequestEnableWithoutPermission = onRequestWorkflowAlertsWithoutPermission,
-                            )
-                        }
-                        item(key = "group_concurrency") {
-                            ConcurrencyAndQueueCard(
-                                maxParallel = uiState.maxParallelExecutions,
-                                onMaxParallelChange = { viewModel.updateMaxParallelExecutions(it) },
-                                maxQueue = uiState.maxExecutionQueueSize,
-                                onMaxQueueChange = { viewModel.updateMaxExecutionQueueSize(it) },
-                                queueTimeoutMinutes = uiState.expiryMinutes.toIntOrNull() ?: 10,
-                                onQueueTimeoutMinutesChange = { viewModel.updateExpiryMinutes(it.toString()) },
-                            )
-                        }
-                    }
-                    SettingsGroup.APPEARANCE_DISPLAY -> {
-                        item(key = "group_theme") {
-                            SettingsThemeSection(
-                                selectedMode = AppThemeMode.fromId(uiState.themeMode),
-                                onSelectMode = { mode -> viewModel.updateThemeMode(mode.id) },
-                                selectedPalette = AppThemePalette.fromId(uiState.themePalette),
-                                onSelectPalette = { palette -> viewModel.updateThemePalette(palette.id) },
-                            )
-                        }
-                        item(key = "group_time_format") {
-                            TimeFormatSettingsCard(
-                                selectedFormat = AppTimeFormat.fromId(uiState.timeFormat),
-                                onSelectFormat = { format -> viewModel.updateTimeFormat(format.id) },
-                            )
-                        }
-                    }
-                    SettingsGroup.PERMISSIONS_SYSTEM -> {
-                        item(key = "group_vault_lock") {
-                            VaultSecurityLockCard(
-                                checked = uiState.lockCredentialsWithBiometric,
-                                onCheckedChange = onToggleVaultLock,
-                            )
-                        }
-                        item(key = "group_permissions") { renderPermissionsSection() }
-                    }
-                    SettingsGroup.PLUGINS_ABOUT -> {
-                        item(key = "group_plugins") { InstalledNodePluginsCard(discoveredPlugins = discoveredPlugins) }
-                        item(key = "group_about") { AboutAppCard(onVisitWebsite = onVisitWebsite) }
-                    }
+                item(key = "group_top_spacer", contentType = "spacer") { Spacer(modifier = Modifier.height(4.dp)) }
+                items(
+                    items = widgets,
+                    key = { it.key },
+                    contentType = { it.contentType },
+                ) { widget ->
+                    widget.Content(host)
                 }
-                item { Spacer(modifier = Modifier.height(24.dp)) }
+                item(key = "group_bottom_spacer", contentType = "spacer") { Spacer(modifier = Modifier.height(24.dp)) }
             }
         }
     }
@@ -772,7 +688,7 @@ private fun openWebsite(context: Context) {
 }
 
 @Composable
-private fun WorkflowExecutionAlertsCard(
+internal fun WorkflowExecutionAlertsCard(
     checked: Boolean,
     hasNotificationPermission: Boolean,
     onCheckedChange: (Boolean) -> Unit,
@@ -837,7 +753,7 @@ private fun WorkflowExecutionAlertsCard(
 }
 
 @Composable
-private fun TimeFormatSettingsCard(
+internal fun TimeFormatSettingsCard(
     selectedFormat: AppTimeFormat,
     onSelectFormat: (AppTimeFormat) -> Unit,
 ) {
@@ -938,7 +854,7 @@ private fun TimeFormatSettingsCard(
 }
 
 @Composable
-private fun SettingsNavigationCard(
+internal fun SettingsNavigationCard(
     icon: ImageVector,
     title: String,
     subtitle: String,
@@ -992,7 +908,7 @@ private fun SettingsNavigationCard(
 }
 
 @Composable
-private fun VaultSecurityLockCard(
+internal fun VaultSecurityLockCard(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
@@ -1047,7 +963,7 @@ private fun VaultSecurityLockCard(
 }
 
 @Composable
-private fun ConcurrencyAndQueueCard(
+internal fun ConcurrencyAndQueueCard(
     maxParallel: Int,
     onMaxParallelChange: (Int) -> Unit,
     maxQueue: Int,
@@ -1218,7 +1134,7 @@ private fun ConcurrencyAndQueueCard(
 }
 
 @Composable
-private fun InstalledNodePluginsCard(
+internal fun InstalledNodePluginsCard(
     discoveredPlugins: List<ExternalPluginServiceInfo>,
 ) {
     ElevatedCard(
@@ -1364,7 +1280,7 @@ internal fun PluginItemView(plugin: ExternalPluginServiceInfo) {
 }
 
 @Composable
-private fun AboutAppCard(
+internal fun AboutAppCard(
     onVisitWebsite: () -> Unit,
 ) {
     ElevatedCard(
@@ -1757,13 +1673,15 @@ private fun rememberSettingsPermissions(context: Context): SettingsPermissionsSt
     }
 }
 
+private val SETTINGS_WHITESPACE_REGEX = Regex("\\s+")
+
 internal fun matchesSettingsQuery(
     query: String,
     title: String,
     keywords: String,
 ): Boolean {
     if (query.isBlank()) return true
-    val tokens = query.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val tokens = query.trim().split(SETTINGS_WHITESPACE_REGEX).filter { it.isNotEmpty() }
     val haystack = "$title $keywords"
     return tokens.all { token -> haystack.contains(token, ignoreCase = true) }
 }

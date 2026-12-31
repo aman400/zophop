@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -63,6 +65,8 @@ type blobConfig struct {
 	SMTPUser              string
 	SMTPPass              string
 	SMTPFrom              string
+	RelayEnabled          bool
+	Relay                 RelayConfig
 }
 
 type uploadResponse struct {
@@ -83,6 +87,15 @@ func loadConfig() blobConfig {
 		dataDir = "/data"
 	}
 	port := strings.TrimSpace(os.Getenv("PORT"))
+	if port == "" {
+		if listenAddr := strings.TrimSpace(os.Getenv("RELAY_LISTEN_ADDR")); listenAddr != "" {
+			if _, p, err := net.SplitHostPort(listenAddr); err == nil && p != "" {
+				port = p
+			} else if p := strings.TrimPrefix(listenAddr, ":"); p != "" {
+				port = p
+			}
+		}
+	}
 	if port == "" {
 		port = "8081"
 	}
@@ -108,6 +121,7 @@ func loadConfig() blobConfig {
 	if metaDB == "" {
 		metaDB = filepath.Join(dataDir, "backup_meta.db")
 	}
+	relayCfg := loadRelayConfigFromEnv()
 	return blobConfig{
 		DataDir:               dataDir,
 		Port:                  port,
@@ -140,6 +154,8 @@ func loadConfig() blobConfig {
 		SMTPUser:              strings.TrimSpace(os.Getenv("SMTP_USER")),
 		SMTPPass:              strings.TrimSpace(os.Getenv("SMTP_PASS")),
 		SMTPFrom:              strings.TrimSpace(os.Getenv("SMTP_FROM")),
+		RelayEnabled:          envBool("RELAY_ENABLED", relayCfg.AuthToken != ""),
+		Relay:                 relayCfg,
 	}
 }
 
@@ -195,80 +211,95 @@ func main() {
 	cfg := loadConfig()
 	if *allowUnauthFlag {
 		cfg.AllowUnauthenticated = true
+		cfg.Relay.AllowUnauthenticated = true
 	}
 
 	if *healthcheckFlag {
 		os.Exit(runHealthcheck(cfg.Port))
 	}
 
-	if err := os.MkdirAll(cfg.DataDir, 0755); err != nil {
-		log.Fatalf("Failed to create data dir: %v", err)
+	needsStorage := cfg.BlobEnabled || cfg.BackupEnabled || *createAdminFlag != "" || *setQuotaFlag != ""
+	if !needsStorage && !cfg.RelayEnabled {
+		log.Fatalf("All server modules are disabled; enable at least one of RELAY_ENABLED, BLOB_ENABLED, or BACKUP_ENABLED")
 	}
 
-	meta, err := OpenMetaStore(cfg.BackupMetaDBPath)
-	if err != nil {
-		log.Fatalf("Failed to open meta store: %v", err)
-	}
-	defer meta.Close()
-
-	if *createAdminFlag != "" {
-		parts := strings.SplitN(*createAdminFlag, ":", 2)
-		if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
-			log.Fatalf("Invalid -create-admin format; expected email:password")
-		}
-		hashBytes, err := bcrypt.GenerateFromPassword([]byte(parts[1]), bcrypt.DefaultCost)
-		if err != nil {
-			log.Fatalf("Failed to hash admin password: %v", err)
-		}
-		if err := ensureAdminUser(meta, cfg.DefaultUserQuotaBytes, parts[0], string(hashBytes)); err != nil {
-			log.Fatalf("Failed to create/update admin: %v", err)
-		}
-		log.Printf("Admin account ready for %s", strings.ToLower(strings.TrimSpace(parts[0])))
-		return
+	if cfg.RelayEnabled && cfg.Relay.AuthToken == "" && !cfg.Relay.AllowUnauthenticated {
+		log.Fatalf("[wss-relay] Refusing to start with empty RELAY_AUTH_TOKEN (set RELAY_AUTH_TOKEN or pass -allow-unauthenticated / RELAY_ALLOW_UNAUTHENTICATED=true)")
 	}
 
-	if *setQuotaFlag != "" {
-		parts := strings.SplitN(*setQuotaFlag, ":", 2)
-		if len(parts) != 2 {
-			log.Fatalf("Invalid -set-quota format; expected handle:bytes")
-		}
-		bytesVal, err := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64)
-		if err != nil || bytesVal < 0 {
-			log.Fatalf("Invalid quota bytes: %v", err)
-		}
-		if err := meta.SetUserQuota(parts[0], bytesVal); err != nil {
-			log.Fatalf("Failed to update quota: %v", err)
-		}
-		log.Printf("Updated quota for %s to %d bytes", parts[0], bytesVal)
-		return
-	}
-
-	if err := bootstrapAdminFromEnv(meta, cfg); err != nil {
-		log.Printf("[WARN] Admin bootstrap skipped: %v", err)
-	}
-
+	var meta *MetaStore
 	var store ObjectStore
-	if cfg.BackupStorageBackend == "s3" || cfg.BlobStorageBackend == "s3" {
-		secret := strings.TrimSpace(cfg.S3SecretKey)
-		if secret == "" || secret == "change-me-minio-secret" {
-			log.Fatalf("Refusing to start with empty or default S3_SECRET_ACCESS_KEY; set a strong secret in environment/.env")
-		}
-		s3Store, err := NewS3ObjectStore(cfg)
-		if err != nil {
-			log.Fatalf("Failed to initialize S3 object store: %v", err)
-		}
-		store = s3Store
-	} else {
-		store = &LocalObjectStore{RootDir: cfg.DataDir}
-	}
-
 	var backupSvc *BackupService
-	if cfg.BackupEnabled {
-		svc, err := NewBackupService(cfg, store, meta)
-		if err != nil {
-			log.Fatalf("Failed to initialize backup service: %v", err)
+
+	if needsStorage {
+		if err := os.MkdirAll(cfg.DataDir, 0755); err != nil {
+			log.Fatalf("Failed to create data dir: %v", err)
 		}
-		backupSvc = svc
+
+		var err error
+		meta, err = OpenMetaStore(cfg.BackupMetaDBPath)
+		if err != nil {
+			log.Fatalf("Failed to open meta store: %v", err)
+		}
+		defer meta.Close()
+
+		if *createAdminFlag != "" {
+			parts := strings.SplitN(*createAdminFlag, ":", 2)
+			if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
+				log.Fatalf("Invalid -create-admin format; expected email:password")
+			}
+			hashBytes, err := bcrypt.GenerateFromPassword([]byte(parts[1]), bcrypt.DefaultCost)
+			if err != nil {
+				log.Fatalf("Failed to hash admin password: %v", err)
+			}
+			if err := ensureAdminUser(meta, cfg.DefaultUserQuotaBytes, parts[0], string(hashBytes)); err != nil {
+				log.Fatalf("Failed to create/update admin: %v", err)
+			}
+			log.Printf("Admin account ready for %s", strings.ToLower(strings.TrimSpace(parts[0])))
+			return
+		}
+
+		if *setQuotaFlag != "" {
+			parts := strings.SplitN(*setQuotaFlag, ":", 2)
+			if len(parts) != 2 {
+				log.Fatalf("Invalid -set-quota format; expected handle:bytes")
+			}
+			bytesVal, err := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64)
+			if err != nil || bytesVal < 0 {
+				log.Fatalf("Invalid quota bytes: %v", err)
+			}
+			if err := meta.SetUserQuota(parts[0], bytesVal); err != nil {
+				log.Fatalf("Failed to update quota: %v", err)
+			}
+			log.Printf("Updated quota for %s to %d bytes", parts[0], bytesVal)
+			return
+		}
+
+		if err := bootstrapAdminFromEnv(meta, cfg); err != nil {
+			log.Printf("[WARN] Admin bootstrap skipped: %v", err)
+		}
+
+		if cfg.BackupStorageBackend == "s3" || cfg.BlobStorageBackend == "s3" {
+			secret := strings.TrimSpace(cfg.S3SecretKey)
+			if secret == "" || secret == "change-me-minio-secret" {
+				log.Fatalf("Refusing to start with empty or default S3_SECRET_ACCESS_KEY; set a strong secret in environment/.env")
+			}
+			s3Store, err := NewS3ObjectStore(cfg)
+			if err != nil {
+				log.Fatalf("Failed to initialize S3 object store: %v", err)
+			}
+			store = s3Store
+		} else {
+			store = &LocalObjectStore{RootDir: cfg.DataDir}
+		}
+
+		if cfg.BackupEnabled {
+			svc, err := NewBackupService(cfg, store, meta)
+			if err != nil {
+				log.Fatalf("Failed to initialize backup service: %v", err)
+			}
+			backupSvc = svc
+		}
 	}
 
 	stopCleaner := make(chan struct{})
@@ -276,9 +307,27 @@ func main() {
 		go cleanupLoop(cfg, store, stopCleaner)
 	}
 
+	var relayHub *Hub
+	stopRelayCleaner := make(chan struct{})
+	if cfg.RelayEnabled {
+		relayHub = NewHub(cfg.Relay)
+		go func() {
+			ticker := time.NewTicker(30 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ticker.C:
+					relayHub.PruneExpired()
+				case <-stopRelayCleaner:
+					return
+				}
+			}
+		}()
+	}
+
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           newBlobMuxWithBackup(cfg, meta, store, backupSvc),
+		Handler:           newServerMux(cfg, meta, store, backupSvc, relayHub),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
@@ -288,6 +337,10 @@ func main() {
 	go func() {
 		<-sigCh
 		close(stopCleaner)
+		close(stopRelayCleaner)
+		if relayHub != nil {
+			relayHub.CloseAll()
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := server.Shutdown(ctx); err != nil {
@@ -295,8 +348,14 @@ func main() {
 		}
 	}()
 
-	log.Printf("Starting ZopHop Server on port %s, data dir: %s (blob=%v/%s, backup=%v/%s, s3_public=%s)",
-		cfg.Port, cfg.DataDir, cfg.BlobEnabled, cfg.BlobStorageBackend, cfg.BackupEnabled, cfg.BackupStorageBackend, cfg.S3PublicEndpoint)
+	log.Printf("Starting ZopHop Server on port %s, data dir: %s (blob=%v/%s, backup=%v/%s, relay=%v%s, s3_public=%s)",
+		cfg.Port, cfg.DataDir, cfg.BlobEnabled, cfg.BlobStorageBackend, cfg.BackupEnabled, cfg.BackupStorageBackend,
+		cfg.RelayEnabled, func() string {
+			if cfg.RelayEnabled {
+				return ":" + cfg.Relay.RelayPath
+			}
+			return ""
+		}(), cfg.S3PublicEndpoint)
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("Server failed: %v", err)
 	}
@@ -317,10 +376,14 @@ func runHealthcheck(port string) int {
 
 func newBlobMux(cfg blobConfig, meta *MetaStore) http.Handler {
 	cfg.BlobEnabled = true
-	return newBlobMuxWithBackup(cfg, meta, nil, nil)
+	return newServerMux(cfg, meta, nil, nil, nil)
 }
 
 func newBlobMuxWithBackup(cfg blobConfig, meta *MetaStore, store ObjectStore, backupSvc *BackupService) http.Handler {
+	return newServerMux(cfg, meta, store, backupSvc, nil)
+}
+
+func newServerMux(cfg blobConfig, meta *MetaStore, store ObjectStore, backupSvc *BackupService, relayHub *Hub) http.Handler {
 	mux := http.NewServeMux()
 	if cfg.BlobEnabled {
 		mux.HandleFunc("/upload", func(w http.ResponseWriter, r *http.Request) {
@@ -340,13 +403,24 @@ func newBlobMuxWithBackup(cfg blobConfig, meta *MetaStore, store ObjectStore, ba
 		})
 		registerBlobV1Routes(mux, cfg, meta, store)
 	}
-	mux.HandleFunc("/blob/v1/capabilities", func(w http.ResponseWriter, r *http.Request) {
-		handleBlobCapabilities(cfg, meta, store, w, r)
-	})
+	if cfg.BlobEnabled || cfg.BackupEnabled {
+		mux.HandleFunc("/blob/v1/capabilities", func(w http.ResponseWriter, r *http.Request) {
+			handleBlobCapabilities(cfg, meta, store, w, r)
+		})
+	}
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
+	if relayHub != nil {
+		registerRelayRoutes(mux, cfg.Relay, relayHub)
+	} else {
+		mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		})
+	}
 	if backupSvc != nil {
 		backupSvc.RegisterRoutes(mux)
 	}
@@ -394,6 +468,14 @@ func (sr *statusRecorder) Write(p []byte) (int, error) {
 
 func (sr *statusRecorder) Unwrap() http.ResponseWriter {
 	return sr.ResponseWriter
+}
+
+func (sr *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hj, ok := sr.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, errors.New("underlying ResponseWriter does not implement http.Hijacker")
+	}
+	return hj.Hijack()
 }
 
 func withRequestLogging(next http.Handler) http.Handler {

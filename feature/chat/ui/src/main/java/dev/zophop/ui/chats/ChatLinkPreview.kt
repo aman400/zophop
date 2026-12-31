@@ -5,12 +5,12 @@ import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import dev.zophop.domain.model.AppJson
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
@@ -76,11 +76,7 @@ internal class ChatLinkPreviewRepository(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val httpClient: OkHttpClient = defaultPreviewClient(),
 ) {
-    private val json =
-        Json {
-            ignoreUnknownKeys = true
-            encodeDefaults = true
-        }
+    private val json get() = AppJson
     private val memoryCache = LruCache<String, MemoryPreviewSlot>(MAX_MEMORY_CACHE_ENTRIES)
     private val inFlight = ConcurrentHashMap<String, CompletableDeferred<ChatLinkPreview?>>()
 

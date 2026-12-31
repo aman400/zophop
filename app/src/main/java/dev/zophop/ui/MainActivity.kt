@@ -21,6 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalView
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
 import androidx.fragment.app.FragmentActivity
@@ -182,12 +183,12 @@ class MainActivity : FragmentActivity() {
             var sharedText = ""
 
             if (action == android.content.Intent.ACTION_SEND) {
-                val streamUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableExtra(android.content.Intent.EXTRA_STREAM, android.net.Uri::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableExtra(android.content.Intent.EXTRA_STREAM) as? android.net.Uri
-                }
+                val streamUri =
+                    IntentCompat.getParcelableExtra(
+                        intent,
+                        android.content.Intent.EXTRA_STREAM,
+                        android.net.Uri::class.java,
+                    )
                 if (streamUri != null) {
                     sharedUris.add(streamUri)
                 }
@@ -196,12 +197,12 @@ class MainActivity : FragmentActivity() {
                     sharedText = extraText
                 }
             } else {
-                val streamUris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, android.net.Uri::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM)
-                }
+                val streamUris =
+                    IntentCompat.getParcelableArrayListExtra(
+                        intent,
+                        android.content.Intent.EXTRA_STREAM,
+                        android.net.Uri::class.java,
+                    )
                 if (!streamUris.isNullOrEmpty()) {
                     sharedUris.addAll(streamUris.filterNotNull())
                 }

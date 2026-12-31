@@ -7,8 +7,10 @@ import dev.zophop.data.decryptStreamWithKey
 import dev.zophop.data.encryptStreamWithKey
 import dev.zophop.domain.model.AppJson
 import dev.zophop.domain.model.CredentialType
+import dev.zophop.plugin.api.SharedHttpClient
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Call
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
@@ -18,6 +20,7 @@ import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okio.BufferedSink
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.net.URI
@@ -25,6 +28,7 @@ import java.util.Base64
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 internal data class DesktopBlobServerConfig(
     val serverUrl: String,
@@ -72,7 +76,7 @@ internal object DesktopBlobTransferClient {
     const val COMPANION_SYNCED_BLOB_CRED_NAME = "Synced Blob Server (Phone)"
     private const val CHUNK_SIZE_BYTES = ChatRichLimits.BLOB_CHUNK_SIZE_BYTES
 
-    private val baseClient: OkHttpClient by lazy { OkHttpClient() }
+    private val baseClient: OkHttpClient get() = SharedHttpClient.baseClient
 
     private fun uploadClient(): OkHttpClient =
         baseClient
@@ -212,6 +216,7 @@ internal object DesktopBlobTransferClient {
         }
     }
 
+    @Suppress("LongParameterList")
     fun downloadAndDecryptFile(
         blobId: String,
         config: DesktopBlobServerConfig,
@@ -219,6 +224,9 @@ internal object DesktopBlobTransferClient {
         expectedSha256: String,
         targetFile: File,
         stagingDir: File,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+        activeCallRef: AtomicReference<Call?>? = null,
+        preservePartialOnCancel: () -> Boolean = { false },
     ): Result<File> {
         val transferKey =
             runCatching { Base64.getDecoder().decode(transferKeyBase64) }
@@ -227,7 +235,17 @@ internal object DesktopBlobTransferClient {
         return if (transferKey == null) {
             Result.failure(IllegalArgumentException("Invalid blob decryption key"))
         } else {
-            executeBlobDownloadAndDecrypt(blobId, config, transferKey, expectedSha256, targetFile, stagingDir)
+            executeBlobDownloadAndDecrypt(
+                blobId = blobId,
+                config = config,
+                transferKey = transferKey,
+                expectedSha256 = expectedSha256,
+                targetFile = targetFile,
+                stagingDir = stagingDir,
+                onProgress = onProgress,
+                activeCallRef = activeCallRef,
+                preservePartialOnCancel = preservePartialOnCancel,
+            )
         }
     }
 
@@ -239,28 +257,39 @@ internal object DesktopBlobTransferClient {
         expectedSha256: String,
         targetFile: File,
         stagingDir: File,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
+        activeCallRef: AtomicReference<Call?>?,
+        preservePartialOnCancel: () -> Boolean,
     ): Result<File> {
         stagingDir.mkdirs()
         val tempCipher = File(stagingDir, "$blobId.dl")
         val tempPlain = File(stagingDir, "$blobId.plain")
+        var succeeded = false
         return try {
-            val req =
+            val existingLen = if (tempCipher.exists() && tempCipher.length() > 0L) tempCipher.length() else 0L
+            val reqBuilder =
                 Request
                     .Builder()
                     .url("${config.serverUrl}/download/$blobId")
                     .applyBearer(config.authToken)
                     .get()
-                    .build()
-            val dlError = streamBlobResponseToFile(req, tempCipher)
+            if (existingLen > 0L) {
+                reqBuilder.header("Range", "bytes=$existingLen-")
+            }
+            val dlError = streamBlobResponseToFile(reqBuilder.build(), tempCipher, existingLen, onProgress, activeCallRef)
             if (dlError != null) {
                 Result.failure(dlError)
             } else {
-                decryptAndPromoteTempFile(tempCipher, tempPlain, targetFile, transferKey, expectedSha256)
+                decryptAndPromoteTempFile(tempCipher, tempPlain, targetFile, transferKey, expectedSha256).also {
+                    succeeded = it.isSuccess
+                }
             }
         } catch (ioe: IOException) {
             Result.failure(ioe)
         } finally {
-            tempCipher.delete()
+            if (succeeded || !preservePartialOnCancel()) {
+                tempCipher.delete()
+            }
             tempPlain.delete()
         }
     }
@@ -268,22 +297,55 @@ internal object DesktopBlobTransferClient {
     private fun streamBlobResponseToFile(
         request: Request,
         destFile: File,
-    ): IOException? =
-        downloadClient().newCall(request).execute().use { resp ->
-            val expectedLen = resp.body.contentLength()
-            val usable = destFile.parentFile?.usableSpace ?: 0L
-            when {
-                !resp.isSuccessful -> IOException("Blob download rejected (HTTP ${resp.code})")
-                expectedLen > 0L && usable in 1L until (expectedLen + ChatRichLimits.MIN_FREE_DISK_MARGIN_BYTES) ->
-                    IOException("Not enough free disk space to download encrypted blob")
-                else -> {
-                    resp.body.byteStream().use { input ->
-                        destFile.outputStream().use { output -> input.copyTo(output) }
+        existingOffset: Long,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
+        activeCallRef: AtomicReference<Call?>?,
+    ): IOException? {
+        val call = downloadClient().newCall(request)
+        activeCallRef?.set(call)
+        return try {
+            call.execute().use { resp ->
+                if (resp.code == 416 && existingOffset > 0L) {
+                    return null
+                }
+                val isPartial = resp.code == 206 && existingOffset > 0L
+                val bodyLen = resp.body.contentLength()
+                val totalExpected =
+                    if (bodyLen > 0L) {
+                        if (isPartial) existingOffset + bodyLen else bodyLen
+                    } else {
+                        -1L
                     }
-                    null
+                val usable = destFile.parentFile?.usableSpace ?: 0L
+                when {
+                    !resp.isSuccessful -> IOException("Blob download rejected (HTTP ${resp.code})")
+                    bodyLen > 0L && usable in 1L until (bodyLen + ChatRichLimits.MIN_FREE_DISK_MARGIN_BYTES) ->
+                        IOException("Not enough free disk space to download encrypted blob")
+                    else -> {
+                        var downloaded = if (isPartial) existingOffset else 0L
+                        val buffer = ByteArray(64 * 1024)
+                        resp.body.byteStream().use { input ->
+                            FileOutputStream(destFile, isPartial).use { output ->
+                                while (true) {
+                                    if (Thread.currentThread().isInterrupted || call.isCanceled()) {
+                                        throw IOException("Download cancelled")
+                                    }
+                                    val read = input.read(buffer)
+                                    if (read < 0) break
+                                    output.write(buffer, 0, read)
+                                    downloaded += read
+                                    onProgress(downloaded, totalExpected)
+                                }
+                            }
+                        }
+                        null
+                    }
                 }
             }
+        } finally {
+            activeCallRef?.compareAndSet(call, null)
         }
+    }
 
     private fun decryptAndPromoteTempFile(
         tempCipher: File,

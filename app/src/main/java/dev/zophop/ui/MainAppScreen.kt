@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.Download
@@ -102,6 +103,7 @@ import dev.zophop.core.ui.LocalAppTimeFormat
 import dev.zophop.core.ui.components.BiometricAuthHelper
 import dev.zophop.core.ui.components.CancelExecutionConfirmDialog
 import dev.zophop.core.ui.components.CredentialBottomSheet
+import dev.zophop.core.ui.components.P2pListenerStatusBanner
 import dev.zophop.core.ui.components.ZopHopSpriteBackdrop
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatThreadSummary
@@ -134,6 +136,7 @@ import dev.zophop.ui.credentials.CredentialSortOption
 import dev.zophop.ui.credentials.CredentialsScreen
 import dev.zophop.ui.p2p.P2pPairingBottomSheet
 import dev.zophop.ui.p2p.P2pPeerDeliveryPolicyBottomSheet
+import dev.zophop.ui.p2p.toBannerModel
 import dev.zophop.ui.preconditions.PreconditionCategoryFilter
 import dev.zophop.ui.preconditions.PreconditionEditorScreen
 import dev.zophop.ui.preconditions.PreconditionSortDropdownMenu
@@ -150,6 +153,7 @@ import dev.zophop.ui.workflows.formatCountdownDuration
 import dev.zophop.ui.workflows.rememberCountdownSeconds
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -239,6 +243,8 @@ sealed class MainScreenDestination {
 
     object ChatSettings : MainScreenDestination()
 
+    object CallSettings : MainScreenDestination()
+
     data class EditWorkflow(
         val workflow: Workflow,
     ) : MainScreenDestination()
@@ -288,6 +294,7 @@ fun MainAppScreen(
     var activeCreatePreconditionCallback by remember { mutableStateOf<((PreconditionEntity) -> Unit)?>(null) }
     var showNewChatScreen by remember { mutableStateOf(false) }
     var showChatSettingsScreen by rememberSaveable { mutableStateOf(false) }
+    var showCallSettingsScreen by rememberSaveable { mutableStateOf(false) }
     var showP2pPairingSheet by remember { mutableStateOf(false) }
     var initialPairingUriForSheet by remember { mutableStateOf<String?>(null) }
     val pendingPairingUri by viewModel.pendingPairingUri.collectAsState()
@@ -429,7 +436,7 @@ fun MainAppScreen(
             onSearchQueryChange = { settingsSearchQuery = it },
         )
 
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.mainAppShellState.collectAsState()
     val workflowsNullable by viewModel.workflows.collectAsState(initial = null)
     val credentialsNullable by viewModel.credentials.collectAsState(initial = null)
     val preconditionsNullable by viewModel.preconditions.collectAsState(initial = null)
@@ -444,6 +451,9 @@ fun MainAppScreen(
     val preconditions = preconditionsNullable.orEmpty()
     val unreadChatCount by resolvedChatsViewModel.unreadChatCount.collectAsState()
     val connectedChatDevices by resolvedChatsViewModel.connectedChatDevices.collectAsState()
+    val p2pServerStatus by viewModel.p2pServerStatus.collectAsState()
+    val listenerBannerScope = androidx.compose.runtime.rememberCoroutineScope()
+    var isRetryingP2pListener by remember { mutableStateOf(false) }
 
     if (showP2pPairingSheet) {
         P2pPairingBottomSheet(
@@ -522,6 +532,7 @@ fun MainAppScreen(
             showAddPreconditionScreen,
             activeEditingPrecondition,
             showChatSettingsScreen,
+            showCallSettingsScreen,
             showNewChatScreen,
             activeChatThread,
         ) {
@@ -533,6 +544,7 @@ fun MainAppScreen(
                         activeEditingPrecondition,
                     )
                 showChatSettingsScreen -> MainScreenDestination.ChatSettings
+                showCallSettingsScreen -> MainScreenDestination.CallSettings
                 activeChatThread != null ->
                     MainScreenDestination.ViewChat(
                         chatId = activeChatThread!!.chatId,
@@ -649,6 +661,14 @@ fun MainAppScreen(
             ) { destination ->
                 when (destination) {
                     is MainScreenDestination.EditWorkflow -> {
+                        val linkedCompanionsState = dev.zophop.ui.p2p.rememberLinkedCompanionsState()
+                        val companionDeviceOptions =
+                            remember(linkedCompanionsState?.devices) {
+                                linkedCompanionsState?.devices
+                                    ?.filter { !it.isRevoked }
+                                    ?.map { it.desktopPeerId to it.deviceName }
+                                    ?: emptyList()
+                            }
                         WorkflowEditorScreen(
                             workflow = destination.workflow,
                             credentials = credentials,
@@ -657,6 +677,7 @@ fun MainAppScreen(
                             hasPostNotificationsPermission = hasNotificationPermission,
                             hasSmsPermission = hasSmsPermission,
                             isLockEnabled = uiState.lockCredentialsWithBiometric,
+                            companionDevices = companionDeviceOptions,
                             onBack = { activeEditingWorkflow = null },
                             onSaveWorkflow = { updated ->
                                 viewModel.saveWorkflow(updated)
@@ -729,6 +750,22 @@ fun MainAppScreen(
                             },
                             onOpenPairing = { showP2pPairingSheet = true },
                             onOpenChatSettings = { showChatSettingsScreen = true },
+                            listenerBanner = {
+                                P2pListenerStatusBanner(
+                                    model = p2pServerStatus.toBannerModel(isBusy = isRetryingP2pListener),
+                                    onEnable = { viewModel.toggleP2pServerEnabled(true) },
+                                    onUseFreePort = { freePort -> viewModel.switchToFreeP2pPort(freePort) },
+                                    onRetry = {
+                                        listenerBannerScope.launch {
+                                            isRetryingP2pListener = true
+                                            viewModel.retryP2pListener()
+                                            isRetryingP2pListener = false
+                                        }
+                                    },
+                                    onOpenSettings = { showChatSettingsScreen = true },
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                )
+                            },
                             onBack = { showNewChatScreen = false },
                         )
                     }
@@ -745,6 +782,18 @@ fun MainAppScreen(
                             onBack = { showChatSettingsScreen = false },
                         )
                     }
+                    is MainScreenDestination.CallSettings -> {
+                        CallSettingsScreen(
+                            viewModel = viewModel,
+                            onOpenCredentials = {
+                                showCallSettingsScreen = false
+                                activeChatThread = null
+                                showNewChatScreen = false
+                                selectedTab = AppTab.CREDENTIALS
+                            },
+                            onBack = { showCallSettingsScreen = false },
+                        )
+                    }
                     is MainScreenDestination.ViewChat -> {
                         ChatDetailRoute(
                             chatsViewModel = resolvedChatsViewModel,
@@ -755,6 +804,7 @@ fun MainAppScreen(
                             enableContextualActions = uiState.enableSmartChatActions,
                             enterToSend = uiState.enterToSend,
                             onOpenChatSettings = { showChatSettingsScreen = true },
+                            onOpenCallSettings = { showCallSettingsScreen = true },
                             onOpenPairingSettings = { device -> pairingSettingsTargetDevice = device },
                             onOpenDeliveryPolicy = openDeliveryPolicyForDevice,
                             onStartVoiceCall =
@@ -875,6 +925,24 @@ fun MainAppScreen(
                                         )
                                     }
 
+                                    if (selectedTab == AppTab.CHATS && connectedChatDevices.isNotEmpty()) {
+                                        P2pListenerStatusBanner(
+                                            model = p2pServerStatus.toBannerModel(isBusy = isRetryingP2pListener),
+                                            hideWhenHealthy = true,
+                                            onEnable = { viewModel.toggleP2pServerEnabled(true) },
+                                            onUseFreePort = { freePort -> viewModel.switchToFreeP2pPort(freePort) },
+                                            onRetry = {
+                                                listenerBannerScope.launch {
+                                                    isRetryingP2pListener = true
+                                                    viewModel.retryP2pListener()
+                                                    isRetryingP2pListener = false
+                                                }
+                                            },
+                                            onOpenSettings = { showChatSettingsScreen = true },
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        )
+                                    }
+
                                     Box(
                                         modifier =
                                             Modifier
@@ -938,6 +1006,7 @@ fun MainAppScreen(
                                             },
                                             onEditPrecondition = { activeEditingPrecondition = it },
                                             onOpenChatSettings = { showChatSettingsScreen = true },
+                                            onOpenCallSettings = { showCallSettingsScreen = true },
                                             onOpenPairingSettings = { device -> pairingSettingsTargetDevice = device },
                                             onOpenDeliveryPolicy = openDeliveryPolicyForDevice,
                                             onOpenCredentials = { selectedTab = AppTab.CREDENTIALS },
@@ -1143,6 +1212,7 @@ private fun MainTopAppBar(
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onOpenChatSettings: () -> Unit = {},
+    onOpenCallSettings: () -> Unit = {},
     onOpenMyProfile: () -> Unit = {},
 ) {
     when {
@@ -1235,6 +1305,7 @@ private fun MainTopAppBar(
                 onExportBackup = onExportBackup,
                 onImportBackup = onImportBackup,
                 onOpenChatSettings = onOpenChatSettings,
+                onOpenCallSettings = onOpenCallSettings,
                 onOpenMyProfile = onOpenMyProfile,
             )
         }
@@ -1476,6 +1547,7 @@ private fun MainDefaultTopAppBar(
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onOpenChatSettings: () -> Unit = {},
+    onOpenCallSettings: () -> Unit = {},
     onOpenMyProfile: () -> Unit = {},
 ) {
     val visibleCredentialCount =
@@ -1563,6 +1635,7 @@ private fun MainDefaultTopAppBar(
                 onExportBackup = onExportBackup,
                 onImportBackup = onImportBackup,
                 onOpenChatSettings = onOpenChatSettings,
+                onOpenCallSettings = onOpenCallSettings,
                 onOpenMyProfile = onOpenMyProfile,
             )
         },
@@ -1646,6 +1719,7 @@ private fun MainTopBarOverflowMenu(
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onOpenChatSettings: () -> Unit = {},
+    onOpenCallSettings: () -> Unit = {},
     onOpenMyProfile: () -> Unit = {},
 ) {
     var showMenu by remember { mutableStateOf(false) }
@@ -1698,6 +1772,16 @@ private fun MainTopBarOverflowMenu(
                     onClick = {
                         showMenu = false
                         onOpenChatSettings()
+                    },
+                )
+                MainOverflowMenuRow(
+                    icon = Icons.Outlined.Call,
+                    label = "Call settings",
+                    badgeContainer = cs.surfaceContainerHighest,
+                    iconTint = cs.onSurfaceVariant,
+                    onClick = {
+                        showMenu = false
+                        onOpenCallSettings()
                     },
                 )
                 if (unreadChatCount > 0) {
@@ -2075,6 +2159,7 @@ private fun MainTabContent(
     onViewQueue: (Workflow) -> Unit,
     onEditPrecondition: (PreconditionEntity) -> Unit,
     onOpenChatSettings: () -> Unit = {},
+    onOpenCallSettings: () -> Unit = {},
     onOpenPairingSettings: ((ConnectedChatDevice) -> Unit)? = null,
     onOpenDeliveryPolicy: ((ConnectedChatDevice) -> Unit)? = null,
     onOpenCredentials: () -> Unit = {},
@@ -2185,6 +2270,7 @@ private fun MainTabContent(
                 searchQuery = if (settingsControls.isSearchActive) settingsControls.searchQuery else "",
                 onClearSearch = settingsControls.onCloseSearch,
                 onOpenChatSettings = onOpenChatSettings,
+                onOpenCallSettings = onOpenCallSettings,
                 onOpenCredentials = onOpenCredentials,
             )
         }

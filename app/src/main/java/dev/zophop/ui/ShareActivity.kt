@@ -64,7 +64,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.pm.ShortcutManagerCompat
 import dagger.hilt.android.AndroidEntryPoint
 import dev.zophop.core.ui.ZopHopTheme
+import dev.zophop.core.ui.components.WavyLinearProgressIndicator
 import dev.zophop.data.ChatMessageType
+import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.PeerProfileImageStore
 import dev.zophop.domain.engine.executors.ChatNotificationHelper
 import dev.zophop.feature.chat.domain.ChatsViewModel
@@ -192,6 +194,7 @@ internal fun ShareTargetPickerScreen(
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
     var isProcessing by remember { mutableStateOf(false) }
+    var prepProgress by remember { mutableStateOf<SharePrepProgress?>(null) }
     var appliedShortcutPreselect by remember { mutableStateOf(false) }
 
     val recipients =
@@ -274,7 +277,9 @@ internal fun ShareTargetPickerScreen(
                                     uris = uris,
                                     text = text,
                                     selectedTargets = snapshotTargets,
+                                    onPrepProgress = { prepProgress = it },
                                 )
+                            prepProgress = null
                             if (dispatched.errorSummary.isNotBlank()) {
                                 Toast.makeText(context, dispatched.errorSummary, Toast.LENGTH_LONG).show()
                             }
@@ -309,6 +314,11 @@ internal fun ShareTargetPickerScreen(
                     .fillMaxSize()
                     .padding(innerPadding),
         ) {
+            val currentPrep = prepProgress
+            if (currentPrep != null) {
+                SharePrepProgressBanner(currentPrep)
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            }
             if (text.isNotBlank()) {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -385,6 +395,84 @@ internal fun ShareTargetPickerScreen(
     }
 }
 
+private data class SharePrepProgress(
+    val fileName: String = "Preparing shared file…",
+    val copiedBytes: Long = 0L,
+    val totalBytes: Long = -1L,
+)
+
+@Composable
+private fun SharePrepProgressBanner(currentPrep: SharePrepProgress) {
+    val hasBytes = currentPrep.copiedBytes > 0L
+    val progress =
+        if (hasBytes && currentPrep.totalBytes > 0L) {
+            (currentPrep.copiedBytes.toFloat() / currentPrep.totalBytes.toFloat()).coerceIn(0f, 1f)
+        } else {
+            null
+        }
+    val pctText = progress?.let { "${(it * 100f).toInt().coerceIn(0, 100)}%" }
+    val subtitle =
+        when {
+            hasBytes && currentPrep.totalBytes > 0L ->
+                "${ChatRichContentFormatter.formatByteSize(currentPrep.copiedBytes)} / ${
+                    ChatRichContentFormatter.formatByteSize(currentPrep.totalBytes)
+                }"
+            hasBytes ->
+                "${ChatRichContentFormatter.formatByteSize(currentPrep.copiedBytes)} downloaded"
+            currentPrep.totalBytes > 0L ->
+                "Waiting for file… (${ChatRichContentFormatter.formatByteSize(currentPrep.totalBytes)})"
+            else -> "Waiting for file…"
+        }
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = currentPrep.fileName.ifBlank { "Preparing shared file…" },
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                WavyLinearProgressIndicator(
+                    progress = progress?.let { p -> { p } },
+                    color = Color(0xFF00A884),
+                    trackColor = Color(0xFF00A884).copy(alpha = 0.2f),
+                    strokeWidth = 3.dp,
+                    amplitude = 2.dp,
+                    wavelength = 16.dp,
+                    modifier = Modifier.weight(1f),
+                )
+                if (pctText != null) {
+                    Text(
+                        text = pctText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF00A884),
+                        maxLines = 1,
+                    )
+                }
+            }
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
 private data class ShareDispatchOutcome(
     val sentAny: Boolean,
     val errorSummary: String = "",
@@ -404,6 +492,7 @@ private suspend fun dispatchShareSelection(
     uris: List<Uri>,
     text: String,
     selectedTargets: List<ShareRecipientTarget>,
+    onPrepProgress: (SharePrepProgress) -> Unit = {},
 ): ShareDispatchOutcome {
     if (isForwardAction && forwardedMessageIds.isNotEmpty()) {
         val forwardedCount =
@@ -421,7 +510,7 @@ private suspend fun dispatchShareSelection(
         }
     }
 
-    val prep = prepareSharedAttachments(context, uris)
+    val prep = prepareSharedAttachments(context, uris, onPrepProgress)
     val errorSummary =
         when {
             prep.failures.isEmpty() -> ""
@@ -466,17 +555,42 @@ private suspend fun dispatchShareSelection(
 private suspend fun prepareSharedAttachments(
     context: Context,
     uris: List<Uri>,
+    onPrepProgress: (SharePrepProgress) -> Unit = {},
 ): PreparedBatchResult =
     withContext(Dispatchers.IO) {
         val attachments = mutableListOf<PreparedMediaAttachment>()
         val failures = mutableListOf<String>()
         for (uri in uris) {
+            var currentName = "Preparing shared file…"
+            var currentTotal = -1L
+            val onMeta: (String, Long) -> Unit = { name, total ->
+                currentName = name.ifBlank { currentName }
+                currentTotal = total
+                onPrepProgress(SharePrepProgress(fileName = currentName, copiedBytes = 0L, totalBytes = currentTotal))
+            }
+            val onProg: (Long, Long) -> Unit = { copied, total ->
+                if (total > 0L) currentTotal = total
+                onPrepProgress(SharePrepProgress(fileName = currentName, copiedBytes = copied, totalBytes = currentTotal))
+            }
+            onPrepProgress(SharePrepProgress(fileName = currentName, copiedBytes = 0L, totalBytes = -1L))
             val mime = context.contentResolver.getType(uri).orEmpty()
             val result =
                 when {
                     mime.startsWith("image/", ignoreCase = true) -> ChatAttachmentHelper.preparePhotoFromUri(context, uri)
-                    mime.startsWith("video/", ignoreCase = true) -> ChatAttachmentHelper.prepareVideoFromUri(context, uri)
-                    else -> ChatAttachmentHelper.prepareFileFromUri(context, uri)
+                    mime.startsWith("video/", ignoreCase = true) ->
+                        ChatAttachmentHelper.prepareVideoFromUri(
+                            context = context,
+                            uri = uri,
+                            onMetadataReady = onMeta,
+                            onProgress = onProg,
+                        )
+                    else ->
+                        ChatAttachmentHelper.prepareFileFromUri(
+                            context = context,
+                            uri = uri,
+                            onMetadataReady = onMeta,
+                            onProgress = onProg,
+                        )
                 }
             when (result) {
                 is AttachmentPrepResult.Success -> attachments.add(result.value)

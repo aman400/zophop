@@ -41,6 +41,7 @@ dependencies {
     implementation(project(":core:engine"))
     implementation(project(":core:ui"))
     implementation(project(":plugins:p2p"))
+    implementation(project(":plugins:immich-kmp"))
     implementation(project(":feature:chat:domain"))
     implementation(project(":feature:chat:media"))
     implementation(project(":feature:location"))

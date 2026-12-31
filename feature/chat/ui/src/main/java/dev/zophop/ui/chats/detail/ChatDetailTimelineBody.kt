@@ -117,12 +117,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.zophop.core.ui.chat.widgets.BUBBLE_TAIL_WIDTH
+import dev.zophop.core.ui.chat.widgets.resolveBubbleShape
 import dev.zophop.core.ui.rememberUse24HourTime
 import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatReactionEntity
-import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichPayload
 import dev.zophop.data.ChatTransferState
 import dev.zophop.data.LiveLocationMode
@@ -927,7 +928,7 @@ private fun ChatTimelineItemRow(
                 onSeekAudio = { fraction ->
                     val mediaId =
                         activeAudioMediaId?.takeIf { it.isNotBlank() }
-                            ?: ChatRichContentCodec.parsePayload(message.payloadJson)?.mediaId.orEmpty()
+                            ?: parsePayloadCached(message.payloadJson)?.mediaId.orEmpty()
                     if (mediaId.isNotBlank()) {
                         onSeekAudio(mediaId, fraction)
                     }

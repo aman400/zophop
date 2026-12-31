@@ -1,5 +1,7 @@
 package dev.zophop.plugin.smtp
 
+import dev.zophop.domain.model.CredentialType
+import dev.zophop.domain.model.NodeType
 import dev.zophop.domain.model.optString
 import dev.zophop.domain.model.parseJsonObjectSafe
 import dev.zophop.plugin.api.ConfigFieldSpec
@@ -11,8 +13,8 @@ import dev.zophop.plugin.api.NodePluginModule
 import okhttp3.OkHttpClient
 
 object SmtpPluginModule : NodePluginModule {
-    const val TYPE_ID_SMTP_ACTION = "dev.zophop.plugin.smtp.SMTP_ACTION"
-    const val CREDENTIAL_TYPE_SMTP_AUTH = "SMTP_AUTH"
+    const val TYPE_ID_SMTP_ACTION = NodeType.SMTP_ACTION
+    const val CREDENTIAL_TYPE_SMTP_AUTH = CredentialType.SMTP_AUTH
     override val moduleId: String = "smtp-plugin-module"
 
     override fun createExecutor(

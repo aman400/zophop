@@ -16,6 +16,9 @@ object CredentialType {
     const val P2P_IDENTITY = "P2P_IDENTITY"
     const val MAPLIBRE_STYLE = "MAPLIBRE_STYLE"
     const val IMMICH_AUTH = "IMMICH_AUTH"
+    const val TELEGRAM_AUTH = "TELEGRAM_AUTH"
+    const val TELEGRAM_BOT = "TELEGRAM_BOT"
+    const val SMTP_AUTH = "SMTP_AUTH"
 
     fun isCompatibleWith(
         credentialType: String,
