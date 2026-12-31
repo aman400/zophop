@@ -18,7 +18,7 @@ class PasswordBasedEncryptionV2Test {
         val secret = "super_secret_token_2026"
         val encrypted = PasswordBasedEncryption.encrypt(secret, "StrongPin!99")
         assertTrue(encrypted.startsWith(PasswordBasedEncryption.PREFIX))
-        assertEquals("enc:pw:v2:", PasswordBasedEncryption.PREFIX)
+        assertEquals("enc:pw:v3:", PasswordBasedEncryption.PREFIX)
         assertTrue(PasswordBasedEncryption.isEncryptedWithPassword(encrypted))
         assertTrue(PasswordBasedEncryption.containsEncryptedPasswordPayload(encrypted))
         assertEquals(secret, PasswordBasedEncryption.decrypt(encrypted, "StrongPin!99"))

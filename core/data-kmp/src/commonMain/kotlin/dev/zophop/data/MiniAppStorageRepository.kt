@@ -13,7 +13,18 @@ class MiniAppStorageRepository(
         key: String,
     ): String? {
         val raw = dao.get(appId, key) ?: return null
-        return DatabaseEncryption.decrypt(raw)
+        return when (
+            val result =
+                DatabaseEncryption.decryptResult(
+                    cipherText = raw,
+                    purpose = CryptoPurpose.MINI_APP,
+                    aadContext = "$appId:$key",
+                )
+        ) {
+            is DecryptResult.Success -> result.plainText
+            is DecryptResult.LegacyPlaintext -> result.value
+            is DecryptResult.KeyUnavailable, is DecryptResult.CorruptedOrTampered -> null
+        }
     }
 
     suspend fun put(
@@ -21,7 +32,12 @@ class MiniAppStorageRepository(
         key: String,
         valueJson: String,
     ) {
-        val encrypted = DatabaseEncryption.encrypt(valueJson)
+        val encrypted =
+            DatabaseEncryption.encryptV2(
+                plainText = valueJson,
+                purpose = CryptoPurpose.MINI_APP,
+                aadContext = "$appId:$key",
+            )
         dao.upsert(
             MiniAppStorageEntity(
                 appId = appId,

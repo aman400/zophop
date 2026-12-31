@@ -56,6 +56,7 @@ dependencies {
 
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.okhttp)
+    implementation(libs.bouncycastle.bcprov)
 
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)

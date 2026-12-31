@@ -311,7 +311,7 @@ Every precondition defines what happens when a check does not pass:
 | `BLOB_AUTH` | `serverUrl`, `token` | **ZopHop Server** (`zophop-server`) for encrypted Cloud & Chat Backups and >1.5 MiB large file transfers (also compatible with `RELAY_AUTH` and `BEARER_TOKEN`) |
 | Plugin Specs (e.g. `TELEGRAM_AUTH`, `SMTP_AUTH`) | Defined dynamically by plugins | Discovered automatically via `CredentialSpecRegistry` |
 
-- **Hardware Encryption**: Stored via AES-256 GCM `EncryptedSharedPreferences` backed by Android KeyStore `MasterKey`.
+- **Hardware Encryption**: Stored via per-value AES-256-GCM encryption (`enc:v1:` / `enc:v2:` with domain-separated AAD) inside `MODE_PRIVATE` `SharedPreferences`, backed by an Android KeyStore AES-256 master key.
 - **Biometric / Device Lock Protection**: Enabling **Lock Credentials with Device Lock** requires Fingerprint, Face Unlock, or Device PIN/Pattern (`BiometricAuthHelper`) before revealing secret values, toggling security settings, or opening per-peer **Queue & Precondition Rules** from Vault peer cards or Chat headers.
 - **Usage Tracking**: Every Vault card displays usage badges (e.g. `1 Workflow`) so you know which pipelines depend on a credential before editing or deleting it.
 
@@ -502,7 +502,7 @@ To prevent aggressive OEM task killers from delaying background receivers:
 
 ## 14. Security, Privacy & Data Hardening
 
-1. **Hardware-Backed Encryption**: Vault secrets use AES-256 GCM `EncryptedSharedPreferences` with Android KeyStore `MasterKey` (with strict JVM test-runtime gating in `DatabaseEncryption`), and chat attachments are stored encrypted at rest via `ChatMediaStore` with 10-minute TTL purge of temporary `FileProvider` exports.
+1. **Hardware-Backed Encryption**: Vault secrets use per-value AES-256-GCM encryption (`enc:v1:` / `enc:v2:` with purpose-scoped AAD binding and fail-closed `DecryptResult`) inside `MODE_PRIVATE` `SharedPreferences` and Room, backed by Android KeyStore / OS Keychain / iOS Keychain (with ephemeral random JVM test keys and zero static key seeds). Chat attachments are stored encrypted at rest via `ChatMediaStore` with 10-minute TTL purge of temporary `FileProvider` exports.
 2. **Screen Protection (`FLAG_SECURE`)**: Release builds block screenshots and screen recordings across the app.
 3. **Log Redaction**: `ExecutionLogFormatter` automatically redacts `Authorization`, `X-Gotify-Key`, `X-API-Key`, `Cookie`, and token/secret headers in execution logs.
 4. **Zero Telemetry & Cloud Backup Opt-Out**: `android:allowBackup="false"` disables Google Drive auto-backup; no third-party analytics or ad SDKs are included.

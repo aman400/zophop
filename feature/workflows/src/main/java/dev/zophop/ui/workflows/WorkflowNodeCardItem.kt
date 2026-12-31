@@ -508,36 +508,9 @@ private fun WorkflowNodePreconditionsBadges(
             val hasMissingPlugin =
                 prec is Precondition.ChainCheck &&
                     hasChainMissingExternalPlugin(prec.nodes, availableExternalTypeIds)
-            val defaultIcon =
-                when (prec) {
-                    is Precondition.InternetCheck -> "🌐"
-                    is Precondition.VpnCheck -> "🔐"
-                    is Precondition.HealthCheck -> "🩺"
-                    is Precondition.SimCheck -> "📱"
-                    is Precondition.GpsCheck -> "📍"
-                    is Precondition.BatteryCheck -> "🔋"
-                    is Precondition.ChainCheck -> "⛓️"
-                    is Precondition.PluginCheck -> "🧩"
-                }
-            val effectiveIcon = prec.icon.ifBlank { defaultIcon }
-            val badgeLabel =
-                when (prec) {
-                    is Precondition.InternetCheck -> "Internet"
-                    is Precondition.VpnCheck -> "VPN"
-                    is Precondition.HealthCheck -> "Healthcheck"
-                    is Precondition.SimCheck -> "SIM"
-                    is Precondition.GpsCheck -> "GPS"
-                    is Precondition.BatteryCheck -> "Battery (>= ${prec.minBatteryPercent}%)"
-                    is Precondition.ChainCheck -> {
-                        val rawName =
-                            prec.name.ifBlank {
-                                if (prec.nodes.size == 1) prec.nodes[0].name else "Chained"
-                            }
-                        rawName.removePrefix("⛓️").removePrefix("🔒").removePrefix("🛡️").trim()
-                    }
-                    is Precondition.PluginCheck ->
-                        prec.name.ifBlank { prec.checkTypeId.ifBlank { "Plugin Check" } }
-                }
+            val descriptor = dev.zophop.core.ui.preconditions.PreconditionDescriptorRegistry.resolve(prec)
+            val effectiveIcon = descriptor.iconEmoji
+            val badgeLabel = descriptor.label
             val badgeText =
                 "$effectiveIcon $badgeLabel" +
                     (if (!prec.isEnabled) " (Disabled)" else "") +
