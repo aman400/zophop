@@ -2084,6 +2084,11 @@ class P2pServiceManager
                 override suspend fun onEdit(inbound: P2pInboundMessage, edit: DecodedChatWire.Edit) =
                     handleInboundEdit(inbound, edit)
 
+                override suspend fun onMiniAppEnvelope(
+                    inbound: P2pInboundMessage,
+                    envelope: DecodedChatWire.MiniAppEnvelope,
+                ) = handleInboundMiniAppEnvelope(inbound, envelope)
+
                 override suspend fun onChatMessage(
                     inbound: P2pInboundMessage,
                     message: DecodedChatWire.Message,
@@ -2245,6 +2250,57 @@ class P2pServiceManager
 
         private suspend fun handleInboundDelete(inbound: P2pInboundMessage, delete: DecodedChatWire.Delete) =
             wireSyncCoordinator.handleInboundDelete(inbound, delete)
+
+        private suspend fun handleInboundMiniAppEnvelope(
+            inbound: P2pInboundMessage,
+            envelope: DecodedChatWire.MiniAppEnvelope,
+        ) {
+            val interceptors =
+                dev.zophop.plugin.api.miniapp.MiniAppRegistry
+                    .getP2pEnvelopeInterceptors()
+                    .filter { it.appId == envelope.appId }
+            if (interceptors.isEmpty()) return
+            val request =
+                dev.zophop.plugin.api.miniapp.P2pMiniAppEnvelope(
+                    appId = envelope.appId,
+                    peerId = inbound.peerId,
+                    payloadJson = envelope.payloadJson,
+                    direction = "INBOUND",
+                )
+            runCatching {
+                dev.zophop.plugin.api.miniapp.RealInterceptorChain.execute(
+                    interceptors = interceptors,
+                    request = request,
+                    circuitBreaker = dev.zophop.plugin.api.miniapp.MiniAppRegistry.circuitBreaker,
+                    terminalHandler = { false },
+                )
+            }.onFailure { e ->
+                Log.w(TAG, "Mini-app envelope interceptor failed for ${envelope.appId}: ${e.message}")
+            }
+        }
+
+        suspend fun sendMiniAppEnvelope(
+            peerId: String,
+            appId: String,
+            payloadJson: String,
+        ): Boolean {
+            if (peerId.isBlank() || appId.isBlank() || payloadJson.isBlank()) return false
+            val plugin = dev.zophop.plugin.api.miniapp.MiniAppRegistry.getPlugin(appId) ?: return false
+            if (plugin.isLocalOnly || !dev.zophop.plugin.api.miniapp.MiniAppRegistry.isEnabled(appId)) return false
+            val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId) ?: return false
+            val settings = settingsRepository.getSettings()
+            val policy = resolveEffectivePolicy(peer, settings)
+            val wireBody = ChatRichContentCodec.encodeMiniAppEnvelopeWireBody(appId, payloadJson)
+            val result =
+                sendDirectChatMessage(
+                    peer = peer,
+                    body = wireBody,
+                    topic = dev.zophop.data.ChatRichLimits.MINI_APP_ENVELOPE_TOPIC,
+                    messageId = "mini_${java.util.UUID.randomUUID()}",
+                    requireVpn = policy.requireVpn,
+                )
+            return result.isSuccess
+        }
 
         suspend fun deleteMessageForEveryone(messageId: String, deleteMedia: Boolean = true): Boolean =
             wireSyncCoordinator.deleteMessageForEveryone(messageId, deleteMedia)

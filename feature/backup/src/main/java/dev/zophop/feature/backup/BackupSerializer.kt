@@ -44,6 +44,7 @@ object BackupSerializer {
         decryptLocalStorageValue: (String) -> String = { DatabaseEncryption.decrypt(it) },
         includePrivateKeys: Boolean = !password.isNullOrBlank(),
         appVersion: String = "",
+        miniAppSections: Map<String, MiniAppBackupPayload> = emptyMap(),
     ): String {
         val hasPassword = !password.isNullOrBlank()
         val verificationToken =
@@ -100,6 +101,17 @@ object BackupSerializer {
                 prec.copy(headers = headers, pipelineJson = pipeline)
             }
 
+        val processedMiniAppSections =
+            miniAppSections.mapValues { (_, section) ->
+                val encryptedJson =
+                    if (!password.isNullOrBlank() && section.payloadJson.isNotBlank()) {
+                        PasswordBasedEncryption.encrypt(section.payloadJson, password)
+                    } else {
+                        section.payloadJson
+                    }
+                section.copy(payloadJson = encryptedJson)
+            }
+
         val bundle =
             BackupBundle(
                 version = CURRENT_VERSION,
@@ -111,6 +123,7 @@ object BackupSerializer {
                 credentials = processedCredentials,
                 preconditions = processedPreconditions,
                 appVersion = appVersion,
+                miniAppSections = processedMiniAppSections,
             )
 
         return AppJson.encodeToString(bundle)
@@ -260,6 +273,7 @@ object BackupSerializer {
             warnings = warnings.distinct(),
             unknownPreconditionTypes = unknownPrecTypes,
             skippedPreconditionsCount = skippedCounter[0],
+            miniAppSections = bundle.miniAppSections,
         )
     }
 
@@ -427,12 +441,24 @@ object BackupSerializer {
             prec.copy(headers = updatedHeaders, pipelineJson = updatedPipeline)
         }
 
+        val decryptedMiniAppSections =
+            parsed.miniAppSections.mapValues { (_, section) ->
+                val decryptedJson =
+                    if (PasswordBasedEncryption.isEncryptedWithPassword(section.payloadJson)) {
+                        PasswordBasedEncryption.decrypt(section.payloadJson, password)
+                    } else {
+                        section.payloadJson
+                    }
+                section.copy(payloadJson = decryptedJson)
+            }
+
         return ParsedBackupData(
             workflows = decryptedWorkflows,
             credentials = decryptedCreds,
             preconditions = decryptedPreconditions,
             isEncrypted = false,
             verificationToken = null,
+            miniAppSections = decryptedMiniAppSections,
         )
     }
 

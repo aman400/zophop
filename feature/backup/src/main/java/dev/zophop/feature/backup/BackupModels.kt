@@ -112,6 +112,12 @@ data class BackupArchiveManifest(
 )
 
 @Serializable
+data class MiniAppBackupPayload(
+    val schemaVersion: Int = 1,
+    val payloadJson: String = "",
+)
+
+@Serializable
 data class BackupBundle(
     val version: Int = BackupCompatibility.CURRENT_BUNDLE_VERSION,
     val type: String = "ZOPHOP_BACKUP",
@@ -123,6 +129,7 @@ data class BackupBundle(
     val preconditions: List<PreconditionEntity> = emptyList(),
     val appVersion: String = "",
     val minAppVersion: String = "",
+    val miniAppSections: Map<String, MiniAppBackupPayload> = emptyMap(),
 )
 
 data class ParsedBackupData(
@@ -136,8 +143,9 @@ data class ParsedBackupData(
     val warnings: List<String> = emptyList(),
     val unknownPreconditionTypes: Set<String> = emptySet(),
     val skippedPreconditionsCount: Int = 0,
+    val miniAppSections: Map<String, MiniAppBackupPayload> = emptyMap(),
 ) {
-    val totalCount: Int get() = workflows.size + credentials.size + preconditions.size
+    val totalCount: Int get() = workflows.size + credentials.size + preconditions.size + miniAppSections.size
     val isEmpty: Boolean get() = totalCount == 0
 }
 

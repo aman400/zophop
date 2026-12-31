@@ -290,10 +290,35 @@ internal suspend fun DesktopAppContainer.handleInboundP2pMessage(msg: P2pInbound
             }
             0
         }
+        is DecodedChatWire.MiniAppEnvelope -> {
+            val interceptors =
+                dev.zophop.plugin.api.miniapp.MiniAppRegistry
+                    .getP2pEnvelopeInterceptors()
+                    .filter { it.appId == decoded.appId }
+            if (interceptors.isNotEmpty()) {
+                val request =
+                    dev.zophop.plugin.api.miniapp.P2pMiniAppEnvelope(
+                        appId = decoded.appId,
+                        peerId = msg.peerId,
+                        payloadJson = decoded.payloadJson,
+                        direction = "INBOUND",
+                    )
+                runCatching {
+                    dev.zophop.plugin.api.miniapp.RealInterceptorChain.execute(
+                        interceptors = interceptors,
+                        request = request,
+                        circuitBreaker = dev.zophop.plugin.api.miniapp.MiniAppRegistry.circuitBreaker,
+                        terminalHandler = { false },
+                    )
+                }
+            }
+            0
+        }
         is DecodedChatWire.Message -> {
             if (msg.topic.equals(ChatRichLimits.REACTION_TOPIC, ignoreCase = true) ||
                 msg.topic.equals(ChatRichLimits.DELETE_TOPIC, ignoreCase = true) ||
-                msg.topic.equals(ChatRichLimits.EDIT_TOPIC, ignoreCase = true)
+                msg.topic.equals(ChatRichLimits.EDIT_TOPIC, ignoreCase = true) ||
+                msg.topic.equals(ChatRichLimits.MINI_APP_ENVELOPE_TOPIC, ignoreCase = true)
             ) {
                 return 0
             }

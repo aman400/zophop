@@ -40,9 +40,11 @@ object ChatRichLimits {
     const val WIRE_KIND_REACTION = "REACTION"
     const val WIRE_KIND_DELETE = "DELETE"
     const val WIRE_KIND_EDIT = "EDIT"
+    const val WIRE_KIND_MINI_APP_ENVELOPE = "MINI_APP_ENVELOPE"
     const val REACTION_TOPIC = "chat_reaction"
     const val DELETE_TOPIC = "chat_delete"
     const val EDIT_TOPIC = "chat_edit"
+    const val MINI_APP_ENVELOPE_TOPIC = "mini_app_envelope"
     const val DELETE_EVENT_ID_PREFIX = "del_"
     const val EDIT_EVENT_ID_PREFIX = "edit_"
     const val LOCAL_SELF_REACTOR_ID = "__self__"
@@ -106,6 +108,9 @@ data class ChatRichPayload(
     val bearingDegrees: Float = -1f,
     val speedMps: Float = -1f,
     val locationUpdatedAtMs: Long = 0L,
+    val miniAppId: String = "",
+    val miniAppCardType: String = "",
+    val miniAppPayloadJson: String = "",
 )
 
 @Serializable
@@ -132,6 +137,8 @@ data class ChatWirePacket(
     val deletedAt: Long = 0L,
     val editTargetMessageId: String = "",
     val editedAt: Long = 0L,
+    val miniAppId: String = "",
+    val miniAppEnvelopeJson: String = "",
 )
 
 sealed interface DecodedChatWire {
@@ -159,6 +166,11 @@ sealed interface DecodedChatWire {
         val targetMessageId: String,
         val newBody: String,
         val editedAt: Long,
+    ) : DecodedChatWire
+
+    data class MiniAppEnvelope(
+        val appId: String,
+        val payloadJson: String,
     ) : DecodedChatWire
 
     data class Invalid(
@@ -297,6 +309,20 @@ object ChatRichContentCodec {
         return ChatRichLimits.WIRE_PREFIX + AppJson.encodeToString(packet)
     }
 
+    fun encodeMiniAppEnvelopeWireBody(
+        appId: String,
+        payloadJson: String,
+    ): String {
+        val packet =
+            ChatWirePacket(
+                v = 1,
+                kind = ChatRichLimits.WIRE_KIND_MINI_APP_ENVELOPE,
+                miniAppId = appId.trim(),
+                miniAppEnvelopeJson = payloadJson,
+            )
+        return ChatRichLimits.WIRE_PREFIX + AppJson.encodeToString(packet)
+    }
+
     fun decodeWireBody(rawBody: String): DecodedChatWire {
         val decoded: DecodedChatWire =
             if (!rawBody.startsWith(ChatRichLimits.WIRE_PREFIX)) {
@@ -318,11 +344,24 @@ object ChatRichContentCodec {
                         ChatRichLimits.WIRE_KIND_REACTION -> decodeReactionPacket(packet)
                         ChatRichLimits.WIRE_KIND_DELETE -> decodeDeletePacket(packet)
                         ChatRichLimits.WIRE_KIND_EDIT -> decodeEditPacket(packet)
+                        ChatRichLimits.WIRE_KIND_MINI_APP_ENVELOPE -> decodeMiniAppEnvelopePacket(packet)
                         else -> decodeMessagePacket(kind, packet)
                     }
                 }
             }
         return decoded
+    }
+
+    private fun decodeMiniAppEnvelopePacket(packet: ChatWirePacket): DecodedChatWire {
+        val appId = packet.miniAppId.trim()
+        val payloadJson = packet.miniAppEnvelopeJson
+        if (appId.isBlank() || payloadJson.isBlank()) {
+            return DecodedChatWire.Invalid("MiniAppEnvelope missing appId or payloadJson")
+        }
+        return DecodedChatWire.MiniAppEnvelope(
+            appId = appId,
+            payloadJson = payloadJson,
+        )
     }
 
     private fun decodeDeletePacket(packet: ChatWirePacket): DecodedChatWire {
@@ -393,6 +432,7 @@ object ChatRichContentCodec {
                 decodeMediaPacket(kind, packet, cleanText, cleanReply)
             ChatMessageType.CONTACT -> decodeContactPacket(packet, cleanText, cleanReply)
             ChatMessageType.LOCATION -> decodeLocationPacket(packet, cleanText, cleanReply)
+            ChatMessageType.MINI_APP_CARD -> decodeMiniAppCardPacket(packet, cleanText, cleanReply)
             else ->
                 DecodedChatWire.Message(
                     messageType = ChatMessageType.TEXT,
@@ -402,6 +442,31 @@ object ChatRichContentCodec {
                     mediaBytes = null,
                 )
         }
+    }
+
+    private fun decodeMiniAppCardPacket(
+        packet: ChatWirePacket,
+        cleanText: String,
+        cleanReply: ChatReplyQuote?,
+    ): DecodedChatWire {
+        val rawPayload = packet.payload ?: return DecodedChatWire.Invalid("Missing mini app card metadata")
+        val appId = rawPayload.miniAppId.trim()
+        if (appId.isBlank()) {
+            return DecodedChatWire.Invalid("Mini app card missing miniAppId")
+        }
+        val cleanPayload =
+            ChatRichPayload(
+                miniAppId = appId.take(128),
+                miniAppCardType = rawPayload.miniAppCardType.trim().take(64),
+                miniAppPayloadJson = rawPayload.miniAppPayloadJson,
+            )
+        return DecodedChatWire.Message(
+            messageType = ChatMessageType.MINI_APP_CARD,
+            body = cleanText,
+            payload = cleanPayload,
+            replyTo = cleanReply,
+            mediaBytes = null,
+        )
     }
 
     private fun decodeMediaPacket(
@@ -686,6 +751,10 @@ object ChatRichContentFormatter {
                 "📍 $place"
             }
             ChatMessageType.CALL -> formatCallPreview(payload, trimmedBody)
+            ChatMessageType.MINI_APP_CARD ->
+                trimmedBody.ifBlank {
+                    payload?.miniAppCardType?.takeIf { it.isNotBlank() }?.let { "🧩 $it" } ?: "🧩 Shared card"
+                }
             else -> trimmedBody
         }
     }

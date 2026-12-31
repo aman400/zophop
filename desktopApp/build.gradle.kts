@@ -70,6 +70,7 @@ kotlin {
                 implementation(project(":plugins:ntfy-kmp"))
                 implementation(project(":plugins:gotify-kmp"))
                 implementation(project(":plugins:immich-kmp"))
+                implementation(project(":plugins:appointments-kmp"))
                 implementation(project(":feature:chat:domain-kmp"))
                 implementation(project(":feature:chat:transfer-kmp"))
                 implementation(project(":feature:calls:domain-kmp"))

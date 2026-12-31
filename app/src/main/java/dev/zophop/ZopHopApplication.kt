@@ -52,6 +52,9 @@ class ZopHopApplication :
     @Inject
     lateinit var companionHubManager: CompanionHubManager
 
+    @Inject
+    lateinit var appDatabase: dev.zophop.data.AppDatabase
+
     private val appExceptionHandler =
         CoroutineExceptionHandler { _, throwable ->
             Log.e("ZopHopApplication", "Unhandled background initialization error: ${throwable.message}", throwable)
@@ -68,6 +71,7 @@ class ZopHopApplication :
     override fun onCreate() {
         super.onCreate()
         dev.zophop.plugin.api.miniapp.MiniAppRegistry.register(dev.zophop.plugin.immich.ImmichMiniAppPlugin)
+        initializeAppointmentsMiniApp()
         connectivityMonitor.register()
         companionHubManager.setActiveLiveLocationsProvider {
             liveLocationCoordinator.liveSessions.value.values
@@ -239,13 +243,94 @@ class ZopHopApplication :
         }
     }
 
+    private fun initializeAppointmentsMiniApp() {
+        val storageRepo = dev.zophop.data.MiniAppStorageRepository(appDatabase.miniAppStorageDao())
+        val storage =
+            dev.zophop.ui.appointments.RoomMiniAppStorageAdapter(
+                appId = dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin.APP_ID,
+                repository = storageRepo,
+            )
+        val appointmentRepo = dev.zophop.plugin.appointments.AppointmentRepository(storage = storage)
+        appointmentRepo.reminderHook =
+            object : dev.zophop.plugin.appointments.AppointmentReminderHook {
+                override fun onSchedule(record: dev.zophop.plugin.appointments.AppointmentRecord) {
+                    dev.zophop.worker.AppointmentReminderScheduler.schedule(this@ZopHopApplication, record)
+                }
+
+                override fun onCancel(appointmentId: String) {
+                    dev.zophop.worker.AppointmentReminderScheduler.cancel(this@ZopHopApplication, appointmentId)
+                }
+            }
+        appointmentRepo.syncHook =
+            object : dev.zophop.plugin.appointments.AppointmentSyncHook {
+                override suspend fun onSendEnvelope(
+                    peerId: String,
+                    envelopeJson: String,
+                ): Boolean =
+                    p2pServiceManager.sendMiniAppEnvelope(
+                        peerId = peerId,
+                        appId = dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin.APP_ID,
+                        payloadJson = envelopeJson,
+                    )
+
+                override suspend fun onUpdateCardMessage(
+                    messageId: String,
+                    cardPayload: dev.zophop.plugin.appointments.AppointmentCardPayload,
+                ) {
+                    val chatDao = appDatabase.chatDao()
+                    val existing = chatDao.getMessageById(messageId) ?: return
+                    val parsed = dev.zophop.data.ChatRichContentCodec.parsePayload(existing.payloadJson) ?: return
+                    val updatedPayloadJson =
+                        dev.zophop.data.ChatRichContentCodec.encodePayload(
+                            parsed.copy(
+                                miniAppPayloadJson = dev.zophop.domain.model.AppJson.encodeToString(cardPayload),
+                            ),
+                        )
+                    chatDao.updatePayloadJson(messageId, updatedPayloadJson)
+                }
+            }
+        dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin.activeRepository = appointmentRepo
+        dev.zophop.plugin.api.miniapp.MiniAppRegistry.register(
+            dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin,
+        )
+        // Restore persisted disabled mini-app preferences
+        getSharedPreferences(MINI_APP_PREFS_NAME, MODE_PRIVATE)
+            .getStringSet(KEY_DISABLED_MINI_APPS, emptySet())
+            .orEmpty()
+            .forEach { disabledId ->
+                dev.zophop.plugin.api.miniapp.MiniAppRegistry.setEnabled(disabledId, false)
+            }
+        dev.zophop.core.ui.miniapp.MiniAppUiRegistry.registerStandaloneScreen(
+            dev.zophop.ui.appointments.AppointmentsScreenContribution(appointmentRepo),
+        )
+        dev.zophop.core.ui.miniapp.MiniAppUiRegistry.registerAttachmentSource(
+            dev.zophop.ui.appointments.AppointmentAttachmentSourcePlugin(appointmentRepo),
+        )
+        dev.zophop.core.ui.miniapp.MiniAppUiRegistry.registerCardRenderer(
+            dev.zophop.ui.appointments.AppointmentCardRenderer(appointmentRepo),
+        )
+        appScope.launch {
+            runCatching {
+                dev.zophop.worker.AppointmentReminderScheduler.rescheduleAllPending(
+                    this@ZopHopApplication,
+                    appointmentRepo,
+                )
+            }
+            runCatching {
+                appointmentRepo.flushPendingSync()
+            }
+        }
+    }
+
     fun notifyCompanionConfigChanged() {
         if (::companionHubManager.isInitialized) {
             companionHubManager.scheduleConfigSyncBroadcast()
         }
     }
 
-    private companion object {
+    companion object {
         private const val BACKUP_TEMP_MAX_AGE_MS = 10L * 60 * 1000
+        const val MINI_APP_PREFS_NAME = "zophop_mini_apps"
+        const val KEY_DISABLED_MINI_APPS = "disabled_mini_apps"
     }
 }

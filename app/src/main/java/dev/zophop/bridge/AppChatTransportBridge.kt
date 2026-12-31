@@ -233,6 +233,27 @@ class AppChatTransportBridge
                 )
             chatRepository.saveMessageIfAbsent(message)
 
+            if (
+                messageType == dev.zophop.data.ChatMessageType.MINI_APP_CARD &&
+                payload.miniAppId == dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin.APP_ID
+            ) {
+                val cardPayload =
+                    runCatching {
+                        dev.zophop.domain.model.AppJson.decodeFromString<dev.zophop.plugin.appointments.AppointmentCardPayload>(
+                            payload.miniAppPayloadJson,
+                        )
+                    }.getOrNull()
+                if (cardPayload != null) {
+                    dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin.activeRepository?.linkToChat(
+                        id = cardPayload.appointmentId,
+                        chatId = chatId,
+                        chatTitle = chatTitle,
+                        peerId = peer.peerId,
+                        messageId = message.id,
+                    )
+                }
+            }
+
             backgroundScope.launch {
                 if (mediaBytes != null && mediaBytes.isNotEmpty() && payload.mediaId.isNotBlank()) {
                     val saved = ChatMediaStore.saveEncryptedMedia(appContext, payload.mediaId, mediaBytes)

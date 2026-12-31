@@ -99,6 +99,8 @@ internal fun ChatAttachmentPickerSheet(
     onPickContact: () -> Unit,
     onShareLocation: () -> Unit,
     onPickFromImmich: (() -> Unit)? = null,
+    miniAppSources: List<dev.zophop.core.ui.miniapp.ChatAttachmentSourcePlugin> = emptyList(),
+    onSelectMiniAppSource: (dev.zophop.core.ui.miniapp.ChatAttachmentSourcePlugin) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -175,6 +177,34 @@ internal fun ChatAttachmentPickerSheet(
                             onPickFromImmich()
                         },
                     )
+                }
+            }
+            if (miniAppSources.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    miniAppSources.forEach { source ->
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier =
+                                Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable {
+                                        onDismiss()
+                                        onSelectMiniAppSource(source)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            source.Icon(modifier = Modifier)
+                            Text(
+                                text = source.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
                 }
             }
             Spacer(modifier = Modifier.height(10.dp))

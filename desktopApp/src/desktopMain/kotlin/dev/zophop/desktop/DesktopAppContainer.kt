@@ -215,6 +215,7 @@ class DesktopAppContainer(
         BuiltInPluginRegistry.registerModule(GotifyPluginModule)
         BuiltInPluginRegistry.registerModule(ImmichPluginModule)
         dev.zophop.plugin.api.miniapp.MiniAppRegistry.register(dev.zophop.plugin.immich.ImmichMiniAppPlugin)
+        initializeDesktopAppointmentsMiniApp()
 
         p2pClient = P2pClient()
         preconditionEvaluator =
@@ -682,6 +683,115 @@ class DesktopAppContainer(
         val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
         return p2pClient.pingPeer(peer, identity).map { (health, latencyMs) ->
             "${health.deviceName} (${health.status})" to latencyMs
+        }
+    }
+
+    private fun initializeDesktopAppointmentsMiniApp() {
+        val storageRepo = dev.zophop.data.MiniAppStorageRepository(database.miniAppStorageDao())
+        val storage =
+            dev.zophop.desktop.appointments.DesktopMiniAppStorageAdapter(
+                appId = dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin.APP_ID,
+                repository = storageRepo,
+            )
+        val appointmentRepo = dev.zophop.plugin.appointments.AppointmentRepository(storage = storage)
+        val scheduler =
+            dev.zophop.desktop.appointments.DesktopAppointmentReminderScheduler(
+                notificationManager = notificationManager,
+                onReminderFired = { id ->
+                    scope.launch(Dispatchers.IO) { appointmentRepo.markReminderFired(id) }
+                },
+            )
+        appointmentRepo.reminderHook =
+            object : dev.zophop.plugin.appointments.AppointmentReminderHook {
+                override fun onSchedule(record: dev.zophop.plugin.appointments.AppointmentRecord) {
+                    scheduler.schedule(record)
+                }
+
+                override fun onCancel(appointmentId: String) {
+                    scheduler.cancel(appointmentId)
+                }
+            }
+        appointmentRepo.syncHook =
+            object : dev.zophop.plugin.appointments.AppointmentSyncHook {
+                override suspend fun onSendEnvelope(
+                    peerId: String,
+                    envelopeJson: String,
+                ): Boolean {
+                    val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId) ?: return false
+                    val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+                    val wireBody =
+                        dev.zophop.data.ChatRichContentCodec.encodeMiniAppEnvelopeWireBody(
+                            appId = dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin.APP_ID,
+                            payloadJson = envelopeJson,
+                        )
+                    return p2pClient
+                        .sendMessage(
+                            P2pMessageSendRequest(
+                                peer = peer,
+                                localIdentity = identity,
+                                topic = dev.zophop.data.ChatRichLimits.MINI_APP_ENVELOPE_TOPIC,
+                                body = wireBody,
+                                messageId = "mini_${java.util.UUID.randomUUID()}",
+                            ),
+                        ).isSuccess
+                }
+
+                override suspend fun onUpdateCardMessage(
+                    messageId: String,
+                    cardPayload: dev.zophop.plugin.appointments.AppointmentCardPayload,
+                ) {
+                    val chatDao = database.chatDao()
+                    val existing = chatDao.getMessageById(messageId) ?: return
+                    val parsed = dev.zophop.data.ChatRichContentCodec.parsePayload(existing.payloadJson) ?: return
+                    val updatedPayloadJson =
+                        dev.zophop.data.ChatRichContentCodec.encodePayload(
+                            parsed.copy(
+                                miniAppPayloadJson = dev.zophop.domain.model.AppJson.encodeToString(cardPayload),
+                            ),
+                        )
+                    chatDao.updatePayloadJson(messageId, updatedPayloadJson)
+                }
+            }
+        val previousActionHandler = notificationManager.customActionHandler
+        notificationManager.customActionHandler = { chatId, actionId, replyText ->
+            when {
+                actionId.startsWith(
+                    dev.zophop.desktop.appointments.DesktopAppointmentReminderScheduler.ACTION_MARK_DONE_PREFIX,
+                ) -> {
+                    val id =
+                        actionId.removePrefix(
+                            dev.zophop.desktop.appointments.DesktopAppointmentReminderScheduler.ACTION_MARK_DONE_PREFIX,
+                        )
+                    scope.launch(Dispatchers.IO) { appointmentRepo.completeOccurrence(id) }
+                }
+                actionId.startsWith(
+                    dev.zophop.desktop.appointments.DesktopAppointmentReminderScheduler.ACTION_SNOOZE_10M_PREFIX,
+                ) -> {
+                    val id =
+                        actionId.removePrefix(
+                            dev.zophop.desktop.appointments.DesktopAppointmentReminderScheduler.ACTION_SNOOZE_10M_PREFIX,
+                        )
+                    scope.launch(Dispatchers.IO) {
+                        appointmentRepo.snooze(id, System.currentTimeMillis() + 10L * 60_000L)
+                    }
+                }
+                else -> previousActionHandler?.invoke(chatId, actionId, replyText)
+            }
+        }
+        dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin.activeRepository = appointmentRepo
+        dev.zophop.plugin.api.miniapp.MiniAppRegistry.register(
+            dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin,
+        )
+        dev.zophop.core.ui.miniapp.MiniAppUiRegistry.registerCardRenderer(
+            dev.zophop.desktop.appointments.DesktopAppointmentCardRenderer(appointmentRepo),
+        )
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                appointmentRepo.getPendingReminders().forEach { scheduler.schedule(it) }
+            }
+            runCatching {
+                appointmentRepo.flushPendingSync()
+            }
         }
     }
 

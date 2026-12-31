@@ -11,8 +11,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -61,7 +64,8 @@ import dev.zophop.ui.chats.ChatUnsupportedFileViewerDialog
 import dev.zophop.ui.chats.PreparedMediaAttachment
 import dev.zophop.ui.chats.shareChatText
 
-@Suppress("LongParameterList")
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Suppress("LongParameterList", "CyclomaticComplexMethod")
 @Composable
 internal fun ChatDetailRichOverlays(
     messages: List<ChatMessageEntity>,
@@ -96,6 +100,8 @@ internal fun ChatDetailRichOverlays(
     onPickContact: () -> Unit,
     onShareLocation: () -> Unit,
     onPickFromImmich: (() -> Unit)? = null,
+    chatId: String = "",
+    onSendMiniAppCard: ((appId: String, cardType: String, title: String, payloadJson: String) -> Unit)? = null,
     onDismissAttachmentPicker: () -> Unit,
     onSendMedia: (String, String, PreparedMediaAttachment) -> Unit,
     onDismissMediaPreview: () -> Unit,
@@ -186,6 +192,19 @@ internal fun ChatDetailRichOverlays(
         }
     }
 
+    var activeMiniAppAttachmentSource by
+        androidx.compose.runtime.remember {
+            androidx.compose.runtime.mutableStateOf<dev.zophop.core.ui.miniapp.ChatAttachmentSourcePlugin?>(null)
+        }
+    val miniAppAttachmentSources =
+        androidx.compose.runtime.remember(showAttachmentPicker, chatId) {
+            if (showAttachmentPicker && onSendMiniAppCard != null) {
+                dev.zophop.core.ui.miniapp.MiniAppUiRegistry.attachmentSourcesFor(chatId)
+            } else {
+                emptyList()
+            }
+        }
+
     if (showAttachmentPicker) {
         ChatAttachmentPickerSheet(
             onPickPhoto = { onPickPhoto(false) },
@@ -195,8 +214,41 @@ internal fun ChatDetailRichOverlays(
             onPickContact = onPickContact,
             onShareLocation = onShareLocation,
             onPickFromImmich = onPickFromImmich,
+            miniAppSources = miniAppAttachmentSources,
+            onSelectMiniAppSource = { source -> activeMiniAppAttachmentSource = source },
             onDismiss = onDismissAttachmentPicker,
         )
+    }
+
+    activeMiniAppAttachmentSource?.let { source ->
+        val miniAppSheetState =
+            androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        androidx.compose.material3.ModalBottomSheet(
+            onDismissRequest = { activeMiniAppAttachmentSource = null },
+            sheetState = miniAppSheetState,
+            sheetMaxWidth = androidx.compose.ui.unit.Dp.Unspecified,
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        ) {
+            androidx.compose.foundation.layout.Box(
+                modifier =
+                    androidx.compose.ui.Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight(0.95f)
+                        .navigationBarsPadding()
+                        .imePadding(),
+            ) {
+                source.PickerContent(
+                    chatId = chatId,
+                    onResult = { result ->
+                        if (result is dev.zophop.core.ui.miniapp.ChatAttachmentPickResult.CustomCard) {
+                            onSendMiniAppCard?.invoke(result.appId, result.cardType, result.title, result.payloadJson)
+                        }
+                        activeMiniAppAttachmentSource = null
+                    },
+                    onDismiss = { activeMiniAppAttachmentSource = null },
+                )
+            }
+        }
     }
 
     pendingMediaPreview?.let { (msgType, attachment) ->
@@ -245,7 +297,7 @@ internal fun ChatDetailRichOverlays(
     }
 }
 
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "CyclomaticComplexMethod")
 @Composable
 internal fun ChatDetailBackHandler(
     isBubbleMode: Boolean,
@@ -287,7 +339,7 @@ internal fun ChatDetailBackHandler(
     }
 }
 
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "CyclomaticComplexMethod")
 @Composable
 internal fun ChatDetailDialogs(
     context: Context,

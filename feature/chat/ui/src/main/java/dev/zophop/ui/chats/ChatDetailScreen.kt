@@ -2257,6 +2257,25 @@ fun ChatDetailScreen(
                 onPickFromImmich = if (immichConfig != null) { { showImmichPicker = true } } else {
                     null
                 },
+                chatId = chatId,
+                onSendMiniAppCard =
+                    onSendRichMessage?.let { sendRich ->
+                        { appId, cardType, title, payloadJson ->
+                            val replyMsg = replyTargetMessage
+                            replyTargetMessage = null
+                            sendRich(
+                                dev.zophop.data.ChatMessageType.MINI_APP_CARD,
+                                title,
+                                dev.zophop.data.ChatRichPayload(
+                                    miniAppId = appId,
+                                    miniAppCardType = cardType,
+                                    miniAppPayloadJson = payloadJson,
+                                ),
+                                null,
+                                replyMsg,
+                            )
+                        }
+                    },
                 onDismissAttachmentPicker = { showAttachmentPicker = false },
                 onSendMedia = { msgType, caption, attachment ->
                     val replyMsg = replyTargetMessage

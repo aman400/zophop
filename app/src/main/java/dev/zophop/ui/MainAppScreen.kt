@@ -33,20 +33,18 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.DoneAll
-import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -160,9 +158,14 @@ import kotlin.time.Duration.Companion.milliseconds
 enum class AppTab {
     CHATS,
     WORKFLOWS,
-    PRECONDITIONS,
+    APPS,
     CREDENTIALS,
     SETTINGS,
+}
+
+enum class WorkflowsSubTab {
+    WORKFLOWS,
+    PRECONDITIONS,
 }
 
 private data class WorkflowControlsState(
@@ -264,6 +267,10 @@ sealed class MainScreenDestination {
         val targetMessageId: String? = null,
         val highlightQuery: String = "",
     ) : MainScreenDestination()
+
+    data class MiniApp(
+        val appId: String,
+    ) : MainScreenDestination()
 }
 
 @Suppress("CyclomaticComplexMethod", "LongMethod")
@@ -295,6 +302,10 @@ fun MainAppScreen(
     var showNewChatScreen by remember { mutableStateOf(false) }
     var showChatSettingsScreen by rememberSaveable { mutableStateOf(false) }
     var showCallSettingsScreen by rememberSaveable { mutableStateOf(false) }
+    var activeMiniAppId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedWorkflowsSubTab by rememberSaveable { mutableStateOf(WorkflowsSubTab.WORKFLOWS) }
+    var isAppsSearchActive by rememberSaveable { mutableStateOf(false) }
+    var appsSearchQuery by rememberSaveable { mutableStateOf("") }
     var showP2pPairingSheet by remember { mutableStateOf(false) }
     var initialPairingUriForSheet by remember { mutableStateOf<String?>(null) }
     val pendingPairingUri by viewModel.pendingPairingUri.collectAsState()
@@ -533,6 +544,7 @@ fun MainAppScreen(
             activeEditingPrecondition,
             showChatSettingsScreen,
             showCallSettingsScreen,
+            activeMiniAppId,
             showNewChatScreen,
             activeChatThread,
         ) {
@@ -545,6 +557,7 @@ fun MainAppScreen(
                     )
                 showChatSettingsScreen -> MainScreenDestination.ChatSettings
                 showCallSettingsScreen -> MainScreenDestination.CallSettings
+                activeMiniAppId != null -> MainScreenDestination.MiniApp(activeMiniAppId!!)
                 activeChatThread != null ->
                     MainScreenDestination.ViewChat(
                         chatId = activeChatThread!!.chatId,
@@ -577,6 +590,9 @@ fun MainAppScreen(
     }
 
     // Only intercept back navigation at root when on a secondary tab
+    BackHandler(enabled = currentDestination is MainScreenDestination.MiniApp) {
+        activeMiniAppId = null
+    }
     BackHandler(enabled = currentDestination is MainScreenDestination.MainTabs && selectedTab != AppTab.CHATS) {
         isChatSearchActive = false
         chatSearchQuery = ""
@@ -611,11 +627,21 @@ fun MainAppScreen(
     BackHandler(
         enabled =
             currentDestination is MainScreenDestination.MainTabs &&
-                selectedTab == AppTab.PRECONDITIONS &&
+                selectedTab == AppTab.WORKFLOWS &&
+                selectedWorkflowsSubTab == WorkflowsSubTab.PRECONDITIONS &&
                 isPreconditionSearchActive,
     ) {
         isPreconditionSearchActive = false
         preconditionSearchQuery = ""
+    }
+    BackHandler(
+        enabled =
+            currentDestination is MainScreenDestination.MainTabs &&
+                selectedTab == AppTab.APPS &&
+                isAppsSearchActive,
+    ) {
+        isAppsSearchActive = false
+        appsSearchQuery = ""
     }
     BackHandler(
         enabled =
@@ -741,6 +767,20 @@ fun MainAppScreen(
                             },
                         )
                     }
+                    is MainScreenDestination.MiniApp -> {
+                        val screen =
+                            dev.zophop.core.ui.miniapp.MiniAppUiRegistry.standaloneScreenFor(destination.appId)
+                        if (screen != null) {
+                            screen.Screen(
+                                onBack = { activeMiniAppId = null },
+                                modifier = androidx.compose.ui.Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            androidx.compose.runtime.LaunchedEffect(destination.appId) {
+                                activeMiniAppId = null
+                            }
+                        }
+                    }
                     is MainScreenDestination.NewChat -> {
                         NewChatDevicesRoute(
                             chatsViewModel = resolvedChatsViewModel,
@@ -846,6 +886,15 @@ fun MainAppScreen(
                                 topBar = {
                                     MainTopAppBar(
                                         selectedTab = selectedTab,
+                                        selectedWorkflowsSubTab = selectedWorkflowsSubTab,
+                                        appsSearchActive = isAppsSearchActive,
+                                        appsSearchQuery = appsSearchQuery,
+                                        onOpenAppsSearch = { isAppsSearchActive = true },
+                                        onCloseAppsSearch = {
+                                            isAppsSearchActive = false
+                                            appsSearchQuery = ""
+                                        },
+                                        onAppsSearchQueryChange = { appsSearchQuery = it },
                                         workflows = workflows,
                                         workflowControls = workflowControls,
                                         chatControls = chatControls,
@@ -860,8 +909,6 @@ fun MainAppScreen(
                                         credentials = credentials,
                                         isEngineEnabled = uiState.isEnabled,
                                         queuedCount = totalQueuedCount,
-                                        onExportBackup = { showExportBackupDialog = true },
-                                        onImportBackup = { showImportBackupDialog = true },
                                         onOpenChatSettings = { showChatSettingsScreen = true },
                                         onOpenCallSettings = { showCallSettingsScreen = true },
                                         onOpenMyProfile = { showMyProfileSheet = true },
@@ -879,10 +926,12 @@ fun MainAppScreen(
                                             if (newTab != AppTab.WORKFLOWS) {
                                                 isWorkflowSearchActive = false
                                                 workflowSearchQuery = ""
-                                            }
-                                            if (newTab != AppTab.PRECONDITIONS) {
                                                 isPreconditionSearchActive = false
                                                 preconditionSearchQuery = ""
+                                            }
+                                            if (newTab != AppTab.APPS) {
+                                                isAppsSearchActive = false
+                                                appsSearchQuery = ""
                                             }
                                             if (newTab != AppTab.CREDENTIALS) {
                                                 isCredentialSearchActive = false
@@ -1011,6 +1060,20 @@ fun MainAppScreen(
                                             onOpenPairingSettings = { device -> pairingSettingsTargetDevice = device },
                                             onOpenDeliveryPolicy = openDeliveryPolicyForDevice,
                                             onOpenCredentials = { selectedTab = AppTab.CREDENTIALS },
+                                            selectedWorkflowsSubTab = selectedWorkflowsSubTab,
+                                            onWorkflowsSubTabSelected = { subTab ->
+                                                if (subTab != WorkflowsSubTab.WORKFLOWS) {
+                                                    isWorkflowSearchActive = false
+                                                    workflowSearchQuery = ""
+                                                }
+                                                if (subTab != WorkflowsSubTab.PRECONDITIONS) {
+                                                    isPreconditionSearchActive = false
+                                                    preconditionSearchQuery = ""
+                                                }
+                                                selectedWorkflowsSubTab = subTab
+                                            },
+                                            appsSearchQuery = if (isAppsSearchActive) appsSearchQuery else "",
+                                            onOpenMiniApp = { appId -> activeMiniAppId = appId },
                                             onProcessQueueNow = { viewModel.processQueueNow() },
                                             isLockEnabled = uiState.lockCredentialsWithBiometric,
                                         )
@@ -1196,6 +1259,12 @@ fun MainAppScreen(
 @Composable
 private fun MainTopAppBar(
     selectedTab: AppTab,
+    selectedWorkflowsSubTab: WorkflowsSubTab = WorkflowsSubTab.WORKFLOWS,
+    appsSearchActive: Boolean = false,
+    appsSearchQuery: String = "",
+    onOpenAppsSearch: () -> Unit = {},
+    onCloseAppsSearch: () -> Unit = {},
+    onAppsSearchQueryChange: (String) -> Unit = {},
     workflows: List<Workflow>,
     workflowControls: WorkflowControlsState,
     chatControls: ChatControlsState,
@@ -1210,14 +1279,14 @@ private fun MainTopAppBar(
     credentials: List<Credential>,
     isEngineEnabled: Boolean,
     queuedCount: Int = 0,
-    onExportBackup: () -> Unit,
-    onImportBackup: () -> Unit,
     onOpenChatSettings: () -> Unit = {},
     onOpenCallSettings: () -> Unit = {},
     onOpenMyProfile: () -> Unit = {},
 ) {
     when {
-        selectedTab == AppTab.WORKFLOWS && workflowControls.isSearchActive -> {
+        selectedTab == AppTab.WORKFLOWS &&
+            selectedWorkflowsSubTab == WorkflowsSubTab.WORKFLOWS &&
+            workflowControls.isSearchActive -> {
             NavbarSearchTopAppBar(
                 query = workflowControls.searchQuery,
                 placeholder = "Search workflows, triggers, or nodes",
@@ -1247,7 +1316,9 @@ private fun MainTopAppBar(
                 },
             )
         }
-        selectedTab == AppTab.PRECONDITIONS && preconditionControls.isSearchActive -> {
+        selectedTab == AppTab.WORKFLOWS &&
+            selectedWorkflowsSubTab == WorkflowsSubTab.PRECONDITIONS &&
+            preconditionControls.isSearchActive -> {
             NavbarSearchTopAppBar(
                 query = preconditionControls.searchQuery,
                 placeholder = "Search preconditions or checks",
@@ -1260,6 +1331,15 @@ private fun MainTopAppBar(
                         onSelectSort = preconditionControls.onSortOptionChange,
                     )
                 },
+            )
+        }
+        selectedTab == AppTab.APPS && appsSearchActive -> {
+            NavbarSearchTopAppBar(
+                query = appsSearchQuery,
+                placeholder = "Search apps",
+                closeContentDescription = "Close apps search",
+                onClose = onCloseAppsSearch,
+                onQueryChange = onAppsSearchQueryChange,
             )
         }
         selectedTab == AppTab.CREDENTIALS && credentialControls.isSearchActive -> {
@@ -1289,6 +1369,8 @@ private fun MainTopAppBar(
         else -> {
             MainDefaultTopAppBar(
                 selectedTab = selectedTab,
+                selectedWorkflowsSubTab = selectedWorkflowsSubTab,
+                onOpenAppsSearch = onOpenAppsSearch,
                 workflows = workflows,
                 workflowControls = workflowControls,
                 chatControls = chatControls,
@@ -1303,8 +1385,6 @@ private fun MainTopAppBar(
                 credentials = credentials,
                 isEngineEnabled = isEngineEnabled,
                 queuedCount = queuedCount,
-                onExportBackup = onExportBackup,
-                onImportBackup = onImportBackup,
                 onOpenChatSettings = onOpenChatSettings,
                 onOpenCallSettings = onOpenCallSettings,
                 onOpenMyProfile = onOpenMyProfile,
@@ -1531,6 +1611,8 @@ private fun CredentialNavbarSortButton(
 @Composable
 private fun MainDefaultTopAppBar(
     selectedTab: AppTab,
+    selectedWorkflowsSubTab: WorkflowsSubTab = WorkflowsSubTab.WORKFLOWS,
+    onOpenAppsSearch: () -> Unit = {},
     workflows: List<Workflow>,
     workflowControls: WorkflowControlsState,
     chatControls: ChatControlsState,
@@ -1545,8 +1627,6 @@ private fun MainDefaultTopAppBar(
     credentials: List<Credential>,
     isEngineEnabled: Boolean,
     queuedCount: Int,
-    onExportBackup: () -> Unit,
-    onImportBackup: () -> Unit,
     onOpenChatSettings: () -> Unit = {},
     onOpenCallSettings: () -> Unit = {},
     onOpenMyProfile: () -> Unit = {},
@@ -1560,6 +1640,7 @@ private fun MainDefaultTopAppBar(
         title = {
             MainTopBarTitle(
                 selectedTab = selectedTab,
+                selectedWorkflowsSubTab = selectedWorkflowsSubTab,
                 workflows = workflows,
                 preconditions = preconditions,
                 visibleCredentialCount = visibleCredentialCount,
@@ -1570,16 +1651,29 @@ private fun MainDefaultTopAppBar(
         actions = {
             when (selectedTab) {
                 AppTab.WORKFLOWS -> {
-                    IconButton(onClick = workflowControls.onOpenSearch) {
-                        Icon(
-                            imageVector = Icons.Default.Search,
-                            contentDescription = "Search workflows",
+                    if (selectedWorkflowsSubTab == WorkflowsSubTab.WORKFLOWS) {
+                        IconButton(onClick = workflowControls.onOpenSearch) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = "Search workflows",
+                            )
+                        }
+                        WorkflowNavbarSortButton(
+                            sortOption = workflowControls.sortOption,
+                            onSelectSort = workflowControls.onSortOptionChange,
+                        )
+                    } else {
+                        IconButton(onClick = preconditionControls.onOpenSearch) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = "Search preconditions",
+                            )
+                        }
+                        PreconditionNavbarSortButton(
+                            sortOption = preconditionControls.sortOption,
+                            onSelectSort = preconditionControls.onSortOptionChange,
                         )
                     }
-                    WorkflowNavbarSortButton(
-                        sortOption = workflowControls.sortOption,
-                        onSelectSort = workflowControls.onSortOptionChange,
-                    )
                 }
                 AppTab.CHATS -> {
                     IconButton(onClick = chatControls.onOpenSearch) {
@@ -1593,17 +1687,13 @@ private fun MainDefaultTopAppBar(
                         onSelectSort = chatControls.onSortOptionChange,
                     )
                 }
-                AppTab.PRECONDITIONS -> {
-                    IconButton(onClick = preconditionControls.onOpenSearch) {
+                AppTab.APPS -> {
+                    IconButton(onClick = onOpenAppsSearch) {
                         Icon(
                             imageVector = Icons.Default.Search,
-                            contentDescription = "Search preconditions",
+                            contentDescription = "Search apps",
                         )
                     }
-                    PreconditionNavbarSortButton(
-                        sortOption = preconditionControls.sortOption,
-                        onSelectSort = preconditionControls.onSortOptionChange,
-                    )
                 }
                 AppTab.CREDENTIALS -> {
                     IconButton(onClick = credentialControls.onOpenSearch) {
@@ -1633,8 +1723,6 @@ private fun MainDefaultTopAppBar(
                 hasAnyChats = hasAnyChats,
                 onMarkAllChatsRead = onMarkAllChatsRead,
                 onRequestClearAllChats = onRequestClearAllChats,
-                onExportBackup = onExportBackup,
-                onImportBackup = onImportBackup,
                 onOpenChatSettings = onOpenChatSettings,
                 onOpenCallSettings = onOpenCallSettings,
                 onOpenMyProfile = onOpenMyProfile,
@@ -1650,6 +1738,7 @@ private fun MainDefaultTopAppBar(
 @Composable
 private fun MainTopBarTitle(
     selectedTab: AppTab,
+    selectedWorkflowsSubTab: WorkflowsSubTab = WorkflowsSubTab.WORKFLOWS,
     workflows: List<Workflow>,
     preconditions: List<PreconditionEntity>,
     visibleCredentialCount: Int,
@@ -1662,7 +1751,7 @@ private fun MainTopBarTitle(
                 when (selectedTab) {
                     AppTab.WORKFLOWS -> "Workflows"
                     AppTab.CHATS -> "Chats"
-                    AppTab.PRECONDITIONS -> "Preconditions"
+                    AppTab.APPS -> "Apps"
                     AppTab.CREDENTIALS -> "Credentials"
                     AppTab.SETTINGS -> "Settings & Permissions"
                 },
@@ -1671,25 +1760,41 @@ private fun MainTopBarTitle(
         )
         when (selectedTab) {
             AppTab.WORKFLOWS -> {
-                val autoActiveCount =
-                    workflows.count {
-                        it.isEnabled && it.nodes.firstOrNull()?.type != NodeType.MANUAL_TRIGGER
-                    }
-                val manualCount = workflows.count { it.nodes.firstOrNull()?.type == NodeType.MANUAL_TRIGGER }
-                val queuedSuffix = if (queuedCount > 0) " • ⏳ $queuedCount Queued" else ""
-                Text(
-                    text = "${workflows.size} Total • $autoActiveCount Auto • $manualCount Manual$queuedSuffix",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (selectedWorkflowsSubTab == WorkflowsSubTab.WORKFLOWS) {
+                    val autoActiveCount =
+                        workflows.count {
+                            it.isEnabled && it.nodes.firstOrNull()?.type != NodeType.MANUAL_TRIGGER
+                        }
+                    val manualCount = workflows.count { it.nodes.firstOrNull()?.type == NodeType.MANUAL_TRIGGER }
+                    val queuedSuffix = if (queuedCount > 0) " • ⏳ $queuedCount Queued" else ""
+                    Text(
+                        text = "${workflows.size} Total • $autoActiveCount Auto • $manualCount Manual$queuedSuffix",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    val activeCount = preconditions.count { it.isEnabled }
+                    val engineSuffix = if (isEngineEnabled) "Engine on" else "Engine off"
+                    Text(
+                        text = "${preconditions.size} Total • $activeCount Active • $engineSuffix",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-            AppTab.PRECONDITIONS -> {
-                val activeCount = preconditions.count { it.isEnabled }
-                val engineSuffix = if (isEngineEnabled) "Engine on" else "Engine off"
+            AppTab.APPS -> {
+                val appCount =
+                    remember {
+                        dev.zophop.plugin.api.miniapp.MiniAppRegistry
+                            .getAllPlugins()
+                            .size
+                    }
                 Text(
-                    text = "${preconditions.size} Total • $activeCount Active • $engineSuffix",
+                    text = "$appCount Installed",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -1717,8 +1822,6 @@ private fun MainTopBarOverflowMenu(
     hasAnyChats: Boolean,
     onMarkAllChatsRead: () -> Unit,
     onRequestClearAllChats: () -> Unit,
-    onExportBackup: () -> Unit,
-    onImportBackup: () -> Unit,
     onOpenChatSettings: () -> Unit = {},
     onOpenCallSettings: () -> Unit = {},
     onOpenMyProfile: () -> Unit = {},
@@ -1726,6 +1829,7 @@ private fun MainTopBarOverflowMenu(
     var showMenu by remember { mutableStateOf(false) }
     val cs = MaterialTheme.colorScheme
     val isChatsTab = selectedTab == AppTab.CHATS
+    if (!isChatsTab) return
 
     Box {
         IconButton(
@@ -1802,32 +1906,7 @@ private fun MainTopBarOverflowMenu(
                     color = cs.outlineVariant.copy(alpha = 0.55f),
                 )
             }
-            MainMenuSectionLabel("Data & Backup")
-            MainOverflowMenuRow(
-                icon = Icons.Outlined.Upload,
-                label = "Export Backup",
-                badgeContainer = cs.surfaceContainerHighest,
-                iconTint = cs.onSurfaceVariant,
-                onClick = {
-                    showMenu = false
-                    onExportBackup()
-                },
-            )
-            MainOverflowMenuRow(
-                icon = Icons.Outlined.Download,
-                label = "Import Backup",
-                badgeContainer = cs.surfaceContainerHighest,
-                iconTint = cs.onSurfaceVariant,
-                onClick = {
-                    showMenu = false
-                    onImportBackup()
-                },
-            )
             if (isChatsTab && hasAnyChats) {
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    color = cs.outlineVariant.copy(alpha = 0.55f),
-                )
                 MainOverflowMenuRow(
                     icon = Icons.Outlined.DeleteSweep,
                     label = "Clear all chats",
@@ -1958,13 +2037,13 @@ private fun MainBottomNavigationBar(
             colors = itemColors,
         )
         NavigationBarItem(
-            selected = selectedTab == AppTab.PRECONDITIONS,
-            onClick = { onTabSelected(AppTab.PRECONDITIONS) },
-            label = { Text("Preconditions", fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+            selected = selectedTab == AppTab.APPS,
+            onClick = { onTabSelected(AppTab.APPS) },
+            label = { Text("Apps", fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
             icon = {
                 Icon(
-                    imageVector = Icons.Default.Shield,
-                    contentDescription = "Preconditions",
+                    imageVector = Icons.Default.Apps,
+                    contentDescription = "Apps",
                 )
             },
             colors = itemColors,
@@ -2164,45 +2243,94 @@ private fun MainTabContent(
     onOpenPairingSettings: ((ConnectedChatDevice) -> Unit)? = null,
     onOpenDeliveryPolicy: ((ConnectedChatDevice) -> Unit)? = null,
     onOpenCredentials: () -> Unit = {},
+    selectedWorkflowsSubTab: WorkflowsSubTab = WorkflowsSubTab.WORKFLOWS,
+    onWorkflowsSubTabSelected: (WorkflowsSubTab) -> Unit = {},
+    appsSearchQuery: String = "",
+    onOpenMiniApp: (String) -> Unit = {},
     onProcessQueueNow: (() -> Unit)? = null,
     isLockEnabled: Boolean = false,
 ) {
     when (selectedTab) {
         AppTab.WORKFLOWS -> {
-            WorkflowsListScreen(
-                workflows = workflows,
-                isLoading = isWorkflowsLoading,
-                queuedMessages = queuedMessages,
-                queuedWorkflowIds = queuedWorkflowIds,
-                searchQuery = if (workflowControls.isSearchActive) workflowControls.searchQuery else "",
-                statusFilter = workflowControls.statusFilter,
-                onStatusFilterChange = workflowControls.onStatusFilterChange,
-                triggerFilter = workflowControls.triggerFilter,
-                onTriggerFilterChange = workflowControls.onTriggerFilterChange,
-                sortOption = workflowControls.sortOption,
-                onSortOptionChange = workflowControls.onSortOptionChange,
-                onResetFilters = workflowControls.onResetFilters,
-                onToggleWorkflow = { id, enabled ->
-                    viewModel.setWorkflowEnabled(id, enabled)
-                },
-                onDeleteWorkflow = { id ->
-                    viewModel.deleteWorkflow(id)
-                },
-                onEditWorkflow = onEditWorkflow,
-                onViewLogs = onViewLogs,
-                onViewQueue = onViewQueue,
-                onGetLogsForWorkflowFlow = { id -> viewModel.getLogsForWorkflow(id) },
-                onClearLogsForWorkflow = { id -> viewModel.clearLogsForWorkflow(id) },
-                onDeleteExecutionLog = { id -> viewModel.deleteExecutionLog(id) },
-                onProcessQueueNow = onProcessQueueNow,
-                onRetryQueuedWorkflow = { log -> viewModel.retryQueuedWorkflow(log) },
-                onCancelQueuedWorkflowLog = { id -> viewModel.cancelQueuedWorkflowExecution(id) },
-                onRetryQueuedMessage = { id -> viewModel.retryMessage(id) { _, _ -> } },
-                onCancelQueuedMessage = { id -> viewModel.deleteQueuedMessage(id) },
-                onRetryWorkflowFromFailedNode = { wf, failedNodeId, originalLogId, onProgress, onResult ->
-                    viewModel.retryWorkflowFromFailedNode(wf, failedNodeId, originalLogId, onProgress, onResult)
-                },
-            )
+            Column(modifier = Modifier.fillMaxSize()) {
+                androidx.compose.material3.SecondaryTabRow(
+                    selectedTabIndex = selectedWorkflowsSubTab.ordinal,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                ) {
+                    androidx.compose.material3.Tab(
+                        selected = selectedWorkflowsSubTab == WorkflowsSubTab.WORKFLOWS,
+                        onClick = { onWorkflowsSubTabSelected(WorkflowsSubTab.WORKFLOWS) },
+                        text = { Text("Workflows (${workflows.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    )
+                    androidx.compose.material3.Tab(
+                        selected = selectedWorkflowsSubTab == WorkflowsSubTab.PRECONDITIONS,
+                        onClick = { onWorkflowsSubTabSelected(WorkflowsSubTab.PRECONDITIONS) },
+                        text = { Text("Preconditions (${preconditions.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    )
+                }
+                when (selectedWorkflowsSubTab) {
+                    WorkflowsSubTab.WORKFLOWS -> {
+                        WorkflowsListScreen(
+                            workflows = workflows,
+                            isLoading = isWorkflowsLoading,
+                            queuedMessages = queuedMessages,
+                            queuedWorkflowIds = queuedWorkflowIds,
+                            searchQuery = if (workflowControls.isSearchActive) workflowControls.searchQuery else "",
+                            statusFilter = workflowControls.statusFilter,
+                            onStatusFilterChange = workflowControls.onStatusFilterChange,
+                            triggerFilter = workflowControls.triggerFilter,
+                            onTriggerFilterChange = workflowControls.onTriggerFilterChange,
+                            sortOption = workflowControls.sortOption,
+                            onSortOptionChange = workflowControls.onSortOptionChange,
+                            onResetFilters = workflowControls.onResetFilters,
+                            onToggleWorkflow = { id, enabled ->
+                                viewModel.setWorkflowEnabled(id, enabled)
+                            },
+                            onDeleteWorkflow = { id ->
+                                viewModel.deleteWorkflow(id)
+                            },
+                            onEditWorkflow = onEditWorkflow,
+                            onViewLogs = onViewLogs,
+                            onViewQueue = onViewQueue,
+                            onGetLogsForWorkflowFlow = { id -> viewModel.getLogsForWorkflow(id) },
+                            onClearLogsForWorkflow = { id -> viewModel.clearLogsForWorkflow(id) },
+                            onDeleteExecutionLog = { id -> viewModel.deleteExecutionLog(id) },
+                            onProcessQueueNow = onProcessQueueNow,
+                            onRetryQueuedWorkflow = { log -> viewModel.retryQueuedWorkflow(log) },
+                            onCancelQueuedWorkflowLog = { id -> viewModel.cancelQueuedWorkflowExecution(id) },
+                            onRetryQueuedMessage = { id -> viewModel.retryMessage(id) { _, _ -> } },
+                            onCancelQueuedMessage = { id -> viewModel.deleteQueuedMessage(id) },
+                            onRetryWorkflowFromFailedNode = { wf, failedNodeId, originalLogId, onProgress, onResult ->
+                                viewModel.retryWorkflowFromFailedNode(wf, failedNodeId, originalLogId, onProgress, onResult)
+                            },
+                        )
+                    }
+                    WorkflowsSubTab.PRECONDITIONS -> {
+                        PreconditionsScreen(
+                            preconditions = preconditions,
+                            isLoading = isPreconditionsLoading,
+                            credentials = credentials,
+                            workflows = workflows,
+                            isLockEnabled = isLockEnabled,
+                            searchQuery = if (preconditionControls.isSearchActive) preconditionControls.searchQuery else "",
+                            categoryFilter = preconditionControls.categoryFilter,
+                            onCategoryFilterChange = preconditionControls.onCategoryFilterChange,
+                            sortOption = preconditionControls.sortOption,
+                            onSortOptionChange = preconditionControls.onSortOptionChange,
+                            onResetFilters = preconditionControls.onResetFilters,
+                            onSavePrecondition = { prec -> viewModel.savePrecondition(prec) },
+                            onDeletePrecondition = { id -> viewModel.deletePrecondition(id) },
+                            onTestPreconditionWithProgress = { entity, onProgress, onResult ->
+                                viewModel.testPreconditionWithProgress(entity, onProgress, onResult)
+                            },
+                            onCancelTestPrecondition = { id ->
+                                viewModel.cancelPreconditionTest(id)
+                            },
+                            onEditPrecondition = onEditPrecondition,
+                        )
+                    }
+                }
+            }
         }
         AppTab.CHATS -> {
             ChatsRoute(
@@ -2223,28 +2351,28 @@ private fun MainTabContent(
                 onOpenDeliveryPolicy = onOpenDeliveryPolicy,
             )
         }
-        AppTab.PRECONDITIONS -> {
-            PreconditionsScreen(
-                preconditions = preconditions,
-                isLoading = isPreconditionsLoading,
-                credentials = credentials,
-                workflows = workflows,
-                isLockEnabled = isLockEnabled,
-                searchQuery = if (preconditionControls.isSearchActive) preconditionControls.searchQuery else "",
-                categoryFilter = preconditionControls.categoryFilter,
-                onCategoryFilterChange = preconditionControls.onCategoryFilterChange,
-                sortOption = preconditionControls.sortOption,
-                onSortOptionChange = preconditionControls.onSortOptionChange,
-                onResetFilters = preconditionControls.onResetFilters,
-                onSavePrecondition = { prec -> viewModel.savePrecondition(prec) },
-                onDeletePrecondition = { id -> viewModel.deletePrecondition(id) },
-                onTestPreconditionWithProgress = { entity, onProgress, onResult ->
-                    viewModel.testPreconditionWithProgress(entity, onProgress, onResult)
-                },
-                onCancelTestPrecondition = { id ->
-                    viewModel.cancelPreconditionTest(id)
-                },
-                onEditPrecondition = onEditPrecondition,
+        AppTab.APPS -> {
+            val uiState by viewModel.uiState.collectAsState()
+            val immichCredentials =
+                remember(credentials) {
+                    credentials.filter {
+                        it.type.equals(CredentialType.IMMICH_AUTH, ignoreCase = true) &&
+                            !it.dataMap["serverUrl"].isNullOrBlank()
+                    }
+                }
+            dev.zophop.ui.apps.AppsScreen(
+                searchQuery = appsSearchQuery,
+                onOpenApp = onOpenMiniApp,
+                immichCredentials = immichCredentials,
+                selectedImmichCredentialId = uiState.immichCredentialId,
+                immichAutoSaveImages = uiState.immichAutoSaveImages,
+                immichAutoSaveVideos = uiState.immichAutoSaveVideos,
+                immichAutoSaveWifiOnly = uiState.immichAutoSaveWifiOnly,
+                onSelectImmichCredentialId = { viewModel.updateImmichSettings(credentialId = it) },
+                onToggleImmichAutoSaveImages = { viewModel.updateImmichSettings(autoSaveImages = it) },
+                onToggleImmichAutoSaveVideos = { viewModel.updateImmichSettings(autoSaveVideos = it) },
+                onToggleImmichWifiOnly = { viewModel.updateImmichSettings(wifiOnly = it) },
+                onOpenCredentials = onOpenCredentials,
             )
         }
         AppTab.CREDENTIALS -> {

@@ -23,7 +23,6 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -112,13 +111,6 @@ fun ChatSettingsScreen(
             }
         }
     val hasBlobServerConfigured = blobCredentials.isNotEmpty()
-    val immichCredentials =
-        remember(credentials) {
-            credentials.filter {
-                it.type.equals(CredentialType.IMMICH_AUTH, ignoreCase = true) &&
-                    !it.dataMap["serverUrl"].isNullOrBlank()
-            }
-        }
     val liveLocationPeerItems =
         remember(connectedDevices, peerPolicies) {
             connectedDevices.map { dev ->
@@ -268,21 +260,6 @@ fun ChatSettingsScreen(
                     onSelectMode = { mode ->
                         viewModel.updateP2pLargeFileTransferMode(mode)
                     },
-                    onOpenCredentials = onOpenCredentials,
-                )
-            }
-
-            item(key = "chat_settings_immich", contentType = "immich_card") {
-                ImmichSettingsCard(
-                    immichCredentials = immichCredentials,
-                    selectedCredentialId = uiState.immichCredentialId,
-                    autoSaveImages = uiState.immichAutoSaveImages,
-                    autoSaveVideos = uiState.immichAutoSaveVideos,
-                    wifiOnly = uiState.immichAutoSaveWifiOnly,
-                    onSelectCredentialId = { viewModel.updateImmichSettings(credentialId = it) },
-                    onToggleAutoSaveImages = { viewModel.updateImmichSettings(autoSaveImages = it) },
-                    onToggleAutoSaveVideos = { viewModel.updateImmichSettings(autoSaveVideos = it) },
-                    onToggleWifiOnly = { viewModel.updateImmichSettings(wifiOnly = it) },
                     onOpenCredentials = onOpenCredentials,
                 )
             }
@@ -471,215 +448,6 @@ internal fun EnterToSendCard(
                 onCheckedChange = onCheckedChange,
                 modifier = Modifier.testTag("enter_to_send_switch"),
             )
-        }
-    }
-}
-
-@Suppress("LongParameterList")
-@Composable
-internal fun ImmichSettingsCard(
-    immichCredentials: List<dev.zophop.domain.model.Credential>,
-    selectedCredentialId: String,
-    autoSaveImages: Boolean,
-    autoSaveVideos: Boolean,
-    wifiOnly: Boolean,
-    onSelectCredentialId: (String) -> Unit,
-    onToggleAutoSaveImages: (Boolean) -> Unit,
-    onToggleAutoSaveVideos: (Boolean) -> Unit,
-    onToggleWifiOnly: (Boolean) -> Unit,
-    onOpenCredentials: () -> Unit,
-) {
-    var showCredMenu by remember { mutableStateOf(false) }
-    val selectedCred =
-        remember(immichCredentials, selectedCredentialId) {
-            immichCredentials.firstOrNull { it.id == selectedCredentialId }
-                ?: immichCredentials.firstOrNull()
-        }
-    val hasImmich = selectedCred != null
-    val serverUrl = selectedCred?.dataMap?.get("serverUrl")?.trim().orEmpty()
-
-    OutlinedCard(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .testTag("chat_settings_immich_card"),
-        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
-    ) {
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.PhotoLibrary,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp),
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Immich Integration",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text =
-                            if (hasImmich) {
-                                "Connected • $serverUrl"
-                            } else {
-                                "Add an Immich credential in Vault to share & auto-save media"
-                            },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (immichCredentials.isNotEmpty()) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        OutlinedButton(
-                            onClick = { showCredMenu = true },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Key,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text =
-                                    selectedCred?.let { cred ->
-                                        val url = cred.dataMap["serverUrl"].orEmpty().trim()
-                                        if (url.isNotBlank()) "${cred.name} ($url)" else cred.name
-                                    } ?: "Select Immich Server",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
-                            )
-                            Icon(imageVector = Icons.Default.ArrowDropDown, contentDescription = null)
-                        }
-                        DropdownMenu(
-                            expanded = showCredMenu,
-                            onDismissRequest = { showCredMenu = false },
-                        ) {
-                            immichCredentials.forEach { cred ->
-                                val url = cred.dataMap["serverUrl"].orEmpty().trim()
-                                DropdownMenuItem(
-                                    text = {
-                                        Column {
-                                            Text(cred.name, fontWeight = FontWeight.Medium)
-                                            if (url.isNotBlank()) {
-                                                Text(
-                                                    url,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
-                                        }
-                                    },
-                                    onClick = {
-                                        showCredMenu = false
-                                        onSelectCredentialId(cred.id)
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-                TextButton(onClick = onOpenCredentials) {
-                    Text(if (immichCredentials.isEmpty()) "Configure Immich" else "Manage in Vault")
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Auto-save incoming photos",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Text(
-                        text = "Batches and deduplicates received photos to Immich",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    checked = autoSaveImages,
-                    onCheckedChange = onToggleAutoSaveImages,
-                    enabled = hasImmich,
-                    modifier = Modifier.testTag("immich_auto_save_images_switch"),
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Auto-save incoming videos",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Text(
-                        text = "Batches and deduplicates received videos to Immich",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    checked = autoSaveVideos,
-                    onCheckedChange = onToggleAutoSaveVideos,
-                    enabled = hasImmich,
-                    modifier = Modifier.testTag("immich_auto_save_videos_switch"),
-                )
-            }
-
-            if (autoSaveImages || autoSaveVideos) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Wi-Fi only",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Text(
-                            text = "Wait for unmetered Wi-Fi before uploading",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = wifiOnly,
-                        onCheckedChange = onToggleWifiOnly,
-                        enabled = hasImmich,
-                        modifier = Modifier.testTag("immich_auto_save_wifi_only_switch"),
-                    )
-                }
-            }
         }
     }
 }
