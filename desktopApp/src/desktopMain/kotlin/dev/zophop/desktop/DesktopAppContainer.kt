@@ -214,6 +214,7 @@ class DesktopAppContainer(
         BuiltInPluginRegistry.registerModule(NtfyPluginModule)
         BuiltInPluginRegistry.registerModule(GotifyPluginModule)
         BuiltInPluginRegistry.registerModule(ImmichPluginModule)
+        dev.zophop.plugin.api.miniapp.MiniAppRegistry.register(dev.zophop.plugin.immich.ImmichMiniAppPlugin)
 
         p2pClient = P2pClient()
         preconditionEvaluator =

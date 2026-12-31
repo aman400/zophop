@@ -545,6 +545,7 @@ object BackupSerializer {
                             remapNodesAndConnections(p.nodes, p.connections, credIdMap, precIdMap)
                         p.copy(id = newPId, nodes = chainNodes, connections = chainConns)
                     }
+                    is Precondition.PluginCheck -> p.copy(id = newPId)
                 }
             }
             node.copy(
@@ -788,6 +789,22 @@ object BackupSerializer {
                     queueTimeoutMinutes = pQueueTimeout,
                 )
             }
+            PreconditionType.PLUGIN_CHECK ->
+                Precondition.PluginCheck(
+                    id = pId,
+                    name = pObj.optString("name", ""),
+                    icon = pIcon,
+                    isEnabled = isPEnabled,
+                    pluginId = pObj.optString("pluginId", ""),
+                    checkTypeId = pObj.optString("checkTypeId", ""),
+                    configJson = pObj.optString("configJson", "{}"),
+                    apiVersion = pObj.optInt("apiVersion", 1),
+                    onFailureAction = pFailureAction,
+                    maxRetries = pMaxRetries,
+                    retryIntervalSeconds = pRetryInterval,
+                    retryStrategy = pRetryStrategy,
+                    queueTimeoutMinutes = pQueueTimeout,
+                )
         }
     }
 

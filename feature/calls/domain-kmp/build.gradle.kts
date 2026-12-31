@@ -39,6 +39,7 @@ kotlin {
         commonMain.dependencies {
             api(project(":core:model"))
             api(project(":core:data-kmp"))
+            api(project(":core:plugin-api-kmp"))
             api(project(":plugins:p2p-kmp"))
             implementation(libs.kotlinx.serialization.json)
         }

@@ -735,6 +735,36 @@ open class PreconditionEvaluator(
                     PreconditionResult.Passed(steps = listOf(step))
                 }
             }
+            is Precondition.PluginCheck -> {
+                if (!precondition.isEnabled) {
+                    val step =
+                        NodeExecutionStep(
+                            nodeId = "plugin_check_${precondition.checkTypeId}",
+                            nodeName = precondition.name.ifBlank { precondition.checkTypeId },
+                            nodeType = precondition.checkTypeId,
+                            state = NodeStepState.SUCCESS,
+                            logMessage = "Plugin precondition disabled, skipping.",
+                        )
+                    onStepUpdate?.invoke(listOf(step))
+                    PreconditionResult.Passed(steps = listOf(step))
+                } else {
+                    val request = dev.zophop.domain.engine.plugin.PreconditionCheckRequest(precondition = precondition)
+                    val result =
+                        dev.zophop.domain.engine.plugin.EnginePipelines.executePreconditionChain(request) {
+                            PreconditionResult.Failed(
+                                reason =
+                                    "Plugin precondition '${precondition.checkTypeId}' is unavailable " +
+                                        "(mini app '${precondition.pluginId}' not installed or disabled).",
+                            )
+                        }
+                    if (result is PreconditionResult.Passed && result.steps.isNotEmpty()) {
+                        onStepUpdate?.invoke(result.steps)
+                    } else if (result is PreconditionResult.Failed && result.steps.isNotEmpty()) {
+                        onStepUpdate?.invoke(result.steps)
+                    }
+                    result
+                }
+            }
         }
 
     private suspend fun evaluateChainCheck(

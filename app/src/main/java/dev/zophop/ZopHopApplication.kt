@@ -67,6 +67,7 @@ class ZopHopApplication :
 
     override fun onCreate() {
         super.onCreate()
+        dev.zophop.plugin.api.miniapp.MiniAppRegistry.register(dev.zophop.plugin.immich.ImmichMiniAppPlugin)
         connectivityMonitor.register()
         companionHubManager.setActiveLiveLocationsProvider {
             liveLocationCoordinator.liveSessions.value.values

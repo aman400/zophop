@@ -2380,6 +2380,7 @@ class P2pServiceManager
                         is Precondition.GpsCheck -> copy(onFailureAction = PreconditionFailurePolicy.QUEUE)
                         is Precondition.BatteryCheck -> copy(onFailureAction = PreconditionFailurePolicy.QUEUE)
                         is Precondition.ChainCheck -> copy(onFailureAction = PreconditionFailurePolicy.QUEUE)
+                        is Precondition.PluginCheck -> copy(onFailureAction = PreconditionFailurePolicy.QUEUE)
                     }
                 }
         }

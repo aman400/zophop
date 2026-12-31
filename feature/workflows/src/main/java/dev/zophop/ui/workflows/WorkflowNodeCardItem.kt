@@ -517,6 +517,7 @@ private fun WorkflowNodePreconditionsBadges(
                     is Precondition.GpsCheck -> "📍"
                     is Precondition.BatteryCheck -> "🔋"
                     is Precondition.ChainCheck -> "⛓️"
+                    is Precondition.PluginCheck -> "🧩"
                 }
             val effectiveIcon = prec.icon.ifBlank { defaultIcon }
             val badgeLabel =
@@ -534,6 +535,8 @@ private fun WorkflowNodePreconditionsBadges(
                             }
                         rawName.removePrefix("⛓️").removePrefix("🔒").removePrefix("🛡️").trim()
                     }
+                    is Precondition.PluginCheck ->
+                        prec.name.ifBlank { prec.checkTypeId.ifBlank { "Plugin Check" } }
                 }
             val badgeText =
                 "$effectiveIcon $badgeLabel" +

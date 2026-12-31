@@ -15,6 +15,7 @@ object ChatMessageType {
     const val CONTACT = "CONTACT"
     const val LOCATION = "LOCATION"
     const val CALL = "CALL"
+    const val MINI_APP_CARD = "MINI_APP_CARD"
 }
 
 object ChatRichLimits {

@@ -771,7 +771,18 @@ open class WorkflowEngine(
             )
         }
 
-        val result = executor.execute(currentNode, context, appContext)
+        val result =
+            dev.zophop.domain.engine.plugin.EnginePipelines.executeNodeChain(
+                request =
+                    dev.zophop.domain.engine.plugin.NodeExecutionRequest(
+                        workflowId = workflow.id,
+                        node = currentNode,
+                        executionContext = context,
+                        configJson = currentNode.configJson,
+                    ),
+            ) { req ->
+                executor.execute(req.node, req.executionContext, appContext)
+            }
         val duration = (System.currentTimeMillis() - nodeStartTime).coerceAtLeast(0L)
         return when (result) {
             is NodeExecutionResult.Ignored -> {
