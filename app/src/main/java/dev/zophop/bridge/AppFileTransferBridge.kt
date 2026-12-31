@@ -47,6 +47,7 @@ class AppFileTransferBridge
     ) : FileTransferBridge {
         private val appContext = context.applicationContext ?: context
         private val stateUpdateMutex = Mutex()
+        private val lastProgressDbWriteMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
         init {
             p2pServiceManager.setInboundFileTransferSignalListener { inbound ->
@@ -258,6 +259,24 @@ class AppFileTransferBridge
                 val incomingIsCompleted = incomingStatus in ChatTransferState.COMPLETED_STATUSES
                 if (isAlreadyCompleted && !incomingIsCompleted) {
                     return
+                }
+                // Throttle steady-state TRANSFERRING DB writes to avoid SQLite/Room invalidation storms
+                // that cause the chat list to hang during active file/video uploads.
+                val nowMs = System.currentTimeMillis()
+                val isSteadyTransferTick =
+                    existingStatus == "TRANSFERRING" &&
+                        incomingStatus == "TRANSFERRING" &&
+                        (update.totalBlocks <= 0 || update.completedBlocks < update.totalBlocks)
+                if (isSteadyTransferTick) {
+                    val lastWrite = lastProgressDbWriteMs[update.messageId] ?: 0L
+                    if (nowMs - lastWrite < PROGRESS_DB_WRITE_THROTTLE_MS) {
+                        return
+                    }
+                }
+                if (incomingStatus == "TRANSFERRING") {
+                    lastProgressDbWriteMs[update.messageId] = nowMs
+                } else {
+                    lastProgressDbWriteMs.remove(update.messageId)
                 }
                 val resolvedTotalBlocks =
                     if (update.totalBlocks > 0) update.totalBlocks else existingPayload.totalChunks
@@ -474,5 +493,6 @@ class AppFileTransferBridge
 
         private companion object {
             private const val PAUSED_RETRY_INTERVAL_MS = 60_000L
+            private const val PROGRESS_DB_WRITE_THROTTLE_MS = 1_000L
         }
     }

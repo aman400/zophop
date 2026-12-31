@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -83,6 +84,7 @@ class ChatsViewModel @Inject constructor(
     val chatThreads: StateFlow<List<ChatThreadSummary>> =
         chatRepository
             .getChatThreadsFlow()
+            .distinctUntilChanged()
             .onEach { _isInitialThreadsLoaded.value = true }
             .stateIn(
                 scope = viewModelScope,
@@ -93,6 +95,7 @@ class ChatsViewModel @Inject constructor(
     val unreadChatCount: StateFlow<Int> =
         chatRepository
             .getUnreadCountFlow()
+            .distinctUntilChanged()
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(5000),
@@ -102,6 +105,7 @@ class ChatsViewModel @Inject constructor(
     val queuedChatMessageCount: StateFlow<Int> =
         chatRepository
             .getQueuedOutgoingCountFlow()
+            .distinctUntilChanged()
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(5000),

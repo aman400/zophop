@@ -103,23 +103,9 @@ internal fun ChatAttachmentPickerSheet(
     onSelectMiniAppSource: (dev.zophop.core.ui.miniapp.ChatAttachmentSourcePlugin) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Text(
-                text = "Share to chat",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-            ) {
+    val attachmentTiles: List<@Composable (Modifier) -> Unit> =
+        buildList {
+            add { tileMod ->
                 AttachmentOptionTile(
                     icon = Icons.Default.PhotoLibrary,
                     label = "Photo",
@@ -128,7 +114,10 @@ internal fun ChatAttachmentPickerSheet(
                         onDismiss()
                         onPickPhoto()
                     },
+                    modifier = tileMod,
                 )
+            }
+            add { tileMod ->
                 AttachmentOptionTile(
                     icon = Icons.Default.Videocam,
                     label = "Video",
@@ -137,7 +126,10 @@ internal fun ChatAttachmentPickerSheet(
                         onDismiss()
                         onRecordVideo()
                     },
+                    modifier = tileMod,
                 )
+            }
+            add { tileMod ->
                 AttachmentOptionTile(
                     icon = Icons.AutoMirrored.Filled.InsertDriveFile,
                     label = "File",
@@ -146,12 +138,10 @@ internal fun ChatAttachmentPickerSheet(
                         onDismiss()
                         onPickFile()
                     },
+                    modifier = tileMod,
                 )
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-            ) {
+            add { tileMod ->
                 AttachmentOptionTile(
                     icon = Icons.Default.Contacts,
                     label = "Contact",
@@ -160,7 +150,10 @@ internal fun ChatAttachmentPickerSheet(
                         onDismiss()
                         onPickContact()
                     },
+                    modifier = tileMod,
                 )
+            }
+            add { tileMod ->
                 AttachmentOptionTile(
                     icon = Icons.Default.LocationOn,
                     label = "Location",
@@ -169,43 +162,62 @@ internal fun ChatAttachmentPickerSheet(
                         onDismiss()
                         onShareLocation()
                     },
+                    modifier = tileMod,
                 )
-                if (onPickFromImmich != null) {
+            }
+            if (onPickFromImmich != null) {
+                add { tileMod ->
                     ImmichAttachmentOptionTile(
                         onClick = {
                             onDismiss()
                             onPickFromImmich()
                         },
+                        modifier = tileMod,
                     )
                 }
             }
+        }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Share to chat",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+            AttachmentTileGrid(tiles = attachmentTiles, columns = 3)
             if (miniAppSources.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                ) {
-                    miniAppSources.forEach { source ->
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier =
-                                Modifier
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .clickable {
-                                        onDismiss()
-                                        onSelectMiniAppSource(source)
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                        ) {
-                            source.Icon(modifier = Modifier)
-                            Text(
-                                text = source.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Medium,
+                androidx.compose.material3.HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.padding(vertical = 2.dp),
+                )
+                Text(
+                    text = "Apps",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+                val appTiles: List<@Composable (Modifier) -> Unit> =
+                    miniAppSources.map { source ->
+                        { tileMod ->
+                            MiniAppAttachmentOptionTile(
+                                source = source,
+                                onClick = {
+                                    onDismiss()
+                                    onSelectMiniAppSource(source)
+                                },
+                                modifier = tileMod,
                             )
                         }
                     }
-                }
+                AttachmentTileGrid(tiles = appTiles, columns = 3)
             }
             Spacer(modifier = Modifier.height(10.dp))
         }
@@ -213,7 +225,82 @@ internal fun ChatAttachmentPickerSheet(
 }
 
 @Composable
-private fun ImmichAttachmentOptionTile(onClick: () -> Unit) {
+private fun AttachmentTileGrid(
+    tiles: List<@Composable (Modifier) -> Unit>,
+    columns: Int = 3,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        tiles.chunked(columns).forEach { rowTiles ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                rowTiles.forEach { renderTile ->
+                    renderTile(Modifier.weight(1f))
+                }
+                repeat(columns - rowTiles.size) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniAppAttachmentOptionTile(
+    source: dev.zophop.core.ui.miniapp.ChatAttachmentSourcePlugin,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by
+        animateFloatAsState(
+            targetValue = if (isPressed) 0.92f else 1f,
+            animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+            label = "MiniAppAttachTileScale",
+        )
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier =
+            modifier
+                .graphicsLayer {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                }
+                .clip(RoundedCornerShape(16.dp))
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = androidx.compose.material3.ripple(),
+                    onClick = onClick,
+                )
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+    ) {
+        Box(
+            modifier = Modifier.size(56.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            source.Icon(modifier = Modifier)
+        }
+        Text(
+            text = source.label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun ImmichAttachmentOptionTile(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val pressScale by
@@ -226,7 +313,7 @@ private fun ImmichAttachmentOptionTile(onClick: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
         modifier =
-            Modifier
+            modifier
                 .graphicsLayer {
                     scaleX = pressScale
                     scaleY = pressScale
@@ -237,12 +324,13 @@ private fun ImmichAttachmentOptionTile(onClick: () -> Unit) {
                     indication = androidx.compose.material3.ripple(),
                     onClick = onClick,
                 )
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = 8.dp, vertical = 8.dp),
     ) {
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.size(54.dp),
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+            modifier = Modifier.size(56.dp),
         ) {
             Box(contentAlignment = Alignment.Center) {
                 ImmichBrandIcon(size = 28.dp)
@@ -251,7 +339,10 @@ private fun ImmichAttachmentOptionTile(onClick: () -> Unit) {
         Text(
             text = "Immich",
             style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -262,6 +353,7 @@ private fun AttachmentOptionTile(
     label: String,
     tint: Color,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -275,7 +367,7 @@ private fun AttachmentOptionTile(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
         modifier =
-            Modifier
+            modifier
                 .graphicsLayer {
                     scaleX = pressScale
                     scaleY = pressScale
@@ -286,7 +378,7 @@ private fun AttachmentOptionTile(
                     indication = androidx.compose.material3.ripple(),
                     onClick = onClick,
                 )
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 8.dp, vertical = 8.dp),
     ) {
         Surface(
             shape = RoundedCornerShape(18.dp),
@@ -307,7 +399,163 @@ private fun AttachmentOptionTile(
             text = label,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+internal fun InlineMediaPreviewBar(
+    messageType: String,
+    attachment: PreparedMediaAttachment,
+    onSend: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isPdf = ChatAttachmentHelper.isPdfAttachment(attachment.payload)
+    val cachedPreview =
+        remember(attachment.payload.mediaId, messageType, isPdf) {
+            when {
+                messageType == ChatMessageType.PHOTO || messageType == ChatMessageType.VIDEO ->
+                    ChatMediaBitmapCache.getCached(
+                        attachment.payload.mediaId,
+                        ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
+                    )
+                isPdf ->
+                    ChatMediaBitmapCache.getCached(
+                        attachment.payload.mediaId,
+                        ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
+                    )
+                else -> null
+            }
+        }
+    val previewBitmap by produceState<ImageBitmap?>(
+        initialValue = cachedPreview,
+        key1 = attachment.payload.mediaId,
+        key2 = messageType,
+        key3 = isPdf,
+    ) {
+        if (value == null) {
+            value =
+                withContext(Dispatchers.IO) {
+                    when {
+                        messageType == ChatMessageType.PHOTO && attachment.mediaBytes.isNotEmpty() ->
+                            ChatMediaBitmapCache.warmFromBytes(
+                                attachment.payload.mediaId,
+                                attachment.mediaBytes,
+                                ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
+                            )
+                        (messageType == ChatMessageType.PHOTO || messageType == ChatMessageType.VIDEO || isPdf) &&
+                            attachment.payload.thumbnailBase64.isNotBlank() ->
+                            runCatching {
+                                val bytes = Base64.getDecoder().decode(attachment.payload.thumbnailBase64)
+                                ChatMediaBitmapCache.decodeSampledBitmap(
+                                    bytes,
+                                    ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
+                                )
+                            }.getOrNull()
+                        else -> null
+                    }
+                }
+        }
+    }
+    val displayName =
+        attachment.payload.fileName.ifBlank {
+            when (messageType) {
+                ChatMessageType.PHOTO -> "Photo"
+                ChatMessageType.VIDEO -> "Video"
+                else -> "Attachment"
+            }
+        }
+    val subtitle =
+        buildList {
+            if (attachment.payload.sizeBytes > 0L) {
+                add(ChatRichContentFormatter.formatByteSize(attachment.payload.sizeBytes))
+            }
+            add(
+                when {
+                    messageType == ChatMessageType.VIDEO -> "Video ready"
+                    messageType == ChatMessageType.PHOTO -> "Photo ready"
+                    isPdf -> "PDF ready"
+                    else -> "File ready"
+                },
+            )
+            add("Add caption below")
+        }.joinToString(" • ")
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier =
+                    Modifier
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                contentAlignment = Alignment.Center,
+            ) {
+                val bmp = previewBitmap
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp,
+                        contentDescription = displayName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        imageVector =
+                            if (messageType == ChatMessageType.VIDEO) {
+                                Icons.Default.Videocam
+                            } else {
+                                Icons.AutoMirrored.Filled.InsertDriveFile
+                            },
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = displayName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Button(
+                onClick = onSend,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                modifier = Modifier.height(34.dp),
+            ) {
+                Text("Send", style = MaterialTheme.typography.labelMedium)
+            }
+            IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Remove attachment",
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
     }
 }
 

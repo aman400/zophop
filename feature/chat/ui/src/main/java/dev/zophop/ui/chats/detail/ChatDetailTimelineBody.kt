@@ -4,7 +4,6 @@ import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -672,7 +671,11 @@ internal fun StarredMessagesSheet(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp),
                 ) {
-                    items(starredMessages, key = { it.id }) { msg ->
+                    items(
+                        items = starredMessages,
+                        key = { it.id },
+                        contentType = { "starred_message" },
+                    ) { msg ->
                         Surface(
                             onClick = {
                                 onDismiss()
@@ -1382,7 +1385,6 @@ internal fun PeerProfileSheet(
                         .fillMaxSize()
                         .padding(innerPadding)
                         .verticalScroll(rememberScrollState())
-                        .animateContentSize()
                         .padding(bottom = 32.dp),
             ) {
                 Box(

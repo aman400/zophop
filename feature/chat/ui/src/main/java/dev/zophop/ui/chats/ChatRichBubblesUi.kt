@@ -116,7 +116,7 @@ internal fun ChatAudioBubbleContent(
 ) {
     val playbackFlow = LocalAudioPlaybackStateFlow.current
     val playbackState =
-        if (playbackFlow != null && isActiveAudio != false) {
+        if (playbackFlow != null && isActiveAudio == true) {
             playbackFlow.collectAsState().value
         } else {
             LocalAudioPlaybackState.current
@@ -542,9 +542,12 @@ internal fun ChatTransferProgressOverlay(
                     modifier = Modifier.weight(1f),
                 )
             } else {
-                val isScrolling =
-                    dev.zophop.ui.chats.LocalChatListScrollingProvider.current() ||
-                        LocalChatListScrolling.current
+                val scrollingProvider = dev.zophop.ui.chats.LocalChatListScrollingProvider.current
+                val staticScrolling = LocalChatListScrolling.current
+                val pauseWaveReader =
+                    remember(scrollingProvider, staticScrolling) {
+                        { staticScrolling || scrollingProvider() }
+                    }
                 WavyLinearProgressIndicator(
                     progress = if (progress > 0f && !isFinalizing) ({ progress }) else null,
                     color = contentTint,
@@ -552,7 +555,8 @@ internal fun ChatTransferProgressOverlay(
                     strokeWidth = if (compact) 2.5.dp else 3.dp,
                     amplitude = if (compact) 1.8.dp else 2.2.dp,
                     wavelength = if (compact) 14.dp else 18.dp,
-                    animate = !isPaused && !isScrolling,
+                    animate = !isPaused,
+                    pauseWave = pauseWaveReader,
                     modifier = Modifier.weight(1f).widthIn(min = 48.dp),
                 )
                 Text(

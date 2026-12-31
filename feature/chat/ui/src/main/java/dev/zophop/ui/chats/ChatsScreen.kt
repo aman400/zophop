@@ -27,11 +27,9 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -82,6 +80,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -827,12 +827,14 @@ private fun ChatsThreadListContent(
                 if (linkedDeviceByChatId.containsKey(thread.chatId)) {
                     linkedDeviceByChatId[thread.chatId]
                 } else {
-                    findConnectedDeviceForChat(
-                        thread.chatId,
-                        thread.chatTitle,
-                        connectedDevices,
-                        allThreadIds,
-                    )
+                    remember(thread.chatId, thread.chatTitle, connectedDevices, allThreadIds) {
+                        findConnectedDeviceForChat(
+                            thread.chatId,
+                            thread.chatTitle,
+                            connectedDevices,
+                            allThreadIds,
+                        )
+                    }
                 }
             val peerId = linkedDevice?.peer?.peerId.orEmpty()
             val isPeerTyping = peerId.isNotBlank() && remoteTypingState[peerId] == true
@@ -1022,23 +1024,15 @@ private fun WorkflowThreadCard(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .height(IntrinsicSize.Min),
+                    .drawBehind {
+                        drawRect(
+                            color = sourceVisual.accentColor,
+                            size = Size(4.dp.toPx(), size.height),
+                        )
+                    }.padding(start = 16.dp, end = 12.dp, top = 11.dp, bottom = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(
-                modifier =
-                    Modifier
-                        .width(4.dp)
-                        .fillMaxHeight()
-                        .background(sourceVisual.accentColor),
-            )
-            Row(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
                 Box(
                     modifier =
                         Modifier
@@ -1235,7 +1229,6 @@ private fun WorkflowThreadCard(
             }
         }
     }
-}
 
 @Composable
 private fun SearchSectionHeader(title: String) {

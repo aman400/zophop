@@ -54,7 +54,6 @@ import dev.zophop.ui.chats.ChatDetectedEntity
 import dev.zophop.ui.chats.ChatEntityActionDialog
 import dev.zophop.ui.chats.ChatFullEmojiPickerSheet
 import dev.zophop.ui.chats.ChatLocationSendSheet
-import dev.zophop.ui.chats.ChatMediaPreviewSendSheet
 import dev.zophop.ui.chats.ChatMessageInfoDialog
 import dev.zophop.ui.chats.ChatMultiPhotoSendSheet
 import dev.zophop.ui.chats.ChatPdfViewerDialog
@@ -222,10 +221,15 @@ internal fun ChatDetailRichOverlays(
 
     activeMiniAppAttachmentSource?.let { source ->
         val miniAppSheetState =
-            androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            androidx.compose.material3.rememberModalBottomSheetState(
+                skipPartiallyExpanded = true,
+                confirmValueChange = { it != androidx.compose.material3.SheetValue.Hidden },
+            )
         androidx.compose.material3.ModalBottomSheet(
             onDismissRequest = { activeMiniAppAttachmentSource = null },
             sheetState = miniAppSheetState,
+            sheetGesturesEnabled = false,
+            dragHandle = null,
             sheetMaxWidth = androidx.compose.ui.unit.Dp.Unspecified,
             shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         ) {
@@ -249,15 +253,6 @@ internal fun ChatDetailRichOverlays(
                 )
             }
         }
-    }
-
-    pendingMediaPreview?.let { (msgType, attachment) ->
-        ChatMediaPreviewSendSheet(
-            messageType = msgType,
-            attachment = attachment,
-            onSend = { caption -> onSendMedia(msgType, caption, attachment) },
-            onDismiss = onDismissMediaPreview,
-        )
     }
 
     if (pendingMultiPhotos.isNotEmpty() || preparingMultiPhotoCount > 0) {
