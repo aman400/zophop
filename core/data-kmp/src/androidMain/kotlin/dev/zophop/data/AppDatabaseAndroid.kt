@@ -82,10 +82,23 @@ private fun migratePlaintextDbToSqlCipherIfNeeded(
     dbFile.inputStream().use { it.read(header) }
     if (!header.contentEquals(SQLITE_PLAIN_HEADER)) return
 
+    dbFile.parentFile?.mkdirs()
     val tempEncrypted = File(dbFile.parentFile, "${dbFile.name}.sqlcipher.tmp")
     val backupPlain = File(dbFile.parentFile, "${dbFile.name}.plain.bak")
     if (tempEncrypted.exists()) tempEncrypted.delete()
     if (backupPlain.exists()) backupPlain.delete()
+
+    // Pre-create the encrypted target DB file via SQLCipher so it exists on disk with the
+    // correct app UID/SELinux label and header before ATTACH (SQLCipher 4.22.0 / Android ENOENT fix).
+    net.zetetic.database.sqlcipher.SQLiteDatabase
+        .openDatabase(
+            tempEncrypted.absolutePath,
+            passphraseBytes.copyOf(),
+            null,
+            SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.CREATE_IF_NECESSARY,
+            null,
+            null,
+        ).close()
 
     val escapedPath = tempEncrypted.absolutePath.replace("'", "''")
     val escapedPass = passphraseStr.replace("'", "''")
@@ -100,12 +113,12 @@ private fun migratePlaintextDbToSqlCipherIfNeeded(
             null,
         )
     try {
-        plainDb.rawExecSQL("PRAGMA wal_checkpoint(TRUNCATE)")
+        // `PRAGMA wal_checkpoint(TRUNCATE)` returns a result row (busy, log, checkpointed); use rawQuery.
+        plainDb.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null)?.use { it.moveToFirst() }
         userVersion = plainDb.version
-        plainDb.rawExecSQL("ATTACH DATABASE '$escapedPath' AS encrypted KEY '$escapedPass'")
-        plainDb.rawExecSQL("SELECT sqlcipher_export('encrypted')")
-        plainDb.rawExecSQL("PRAGMA encrypted.user_version = $userVersion")
-        plainDb.rawExecSQL("DETACH DATABASE encrypted")
+        plainDb.execSQL("ATTACH DATABASE '$escapedPath' AS encrypted KEY '$escapedPass'")
+        plainDb.rawQuery("SELECT sqlcipher_export('encrypted')", null)?.use { it.moveToFirst() }
+        plainDb.execSQL("DETACH DATABASE encrypted")
     } finally {
         plainDb.close()
     }
@@ -113,22 +126,33 @@ private fun migratePlaintextDbToSqlCipherIfNeeded(
         "SQLCipher migration produced an empty database file"
     }
 
-    // Verify encrypted DB opens with the exact same passphrase bytes and matches user_version.
-    val verifyDb =
+    // Open the exported encrypted DB directly as `main` (avoids SQLCipher pooled-connection
+    // issues with `PRAGMA encrypted.user_version`), verify tables were exported, and set user_version.
+    val encryptedDb =
         net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(
             tempEncrypted.absolutePath,
             passphraseBytes.copyOf(),
             null,
-            SQLiteDatabase.OPEN_READONLY,
+            SQLiteDatabase.OPEN_READWRITE,
             null,
             null,
         )
     try {
-        check(verifyDb.version == userVersion) {
-            "SQLCipher migration user_version mismatch: expected $userVersion, got ${verifyDb.version}"
+        val tableCount =
+            encryptedDb
+                .rawQuery("SELECT count(*) FROM sqlite_master WHERE type = 'table'", null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getInt(0) else 0
+                } ?: 0
+        check(tableCount > 0) {
+            "SQLCipher migration exported 0 tables"
+        }
+        encryptedDb.version = userVersion
+        check(encryptedDb.version == userVersion) {
+            "SQLCipher migration user_version mismatch: expected $userVersion, got ${encryptedDb.version}"
         }
     } finally {
-        verifyDb.close()
+        encryptedDb.close()
     }
 
     // Safe swap via backup so the plaintext file is never deleted before the encrypted file is in place.

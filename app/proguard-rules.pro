@@ -158,3 +158,23 @@
 # Core Telecom integration
 -keep class androidx.core.telecom.** { *; }
 -dontwarn androidx.core.telecom.**
+
+# ------------------------------------------------------------------------------
+# SQLCipher (JNI callbacks) & BouncyCastle Argon2id / PQC
+# ------------------------------------------------------------------------------
+-keep class net.zetetic.database.** { *; }
+-keep class net.zetetic.database.sqlcipher.** { *; }
+-keepclassmembers class net.zetetic.database.sqlcipher.** { *; }
+-keep class org.bouncycastle.crypto.generators.Argon2BytesGenerator { *; }
+-keep class org.bouncycastle.crypto.params.Argon2Parameters { *; }
+-keep class org.bouncycastle.crypto.params.Argon2Parameters$Builder { *; }
+-keep class org.bouncycastle.crypto.generators.MLKEMKeyPairGenerator { *; }
+-keep class org.bouncycastle.crypto.kems.MLKEMGenerator { *; }
+-keep class org.bouncycastle.crypto.kems.MLKEMExtractor { *; }
+-keep class org.bouncycastle.crypto.params.MLKEM* { *; }
+-keep class org.bouncycastle.crypto.generators.MLDSAKeyPairGenerator { *; }
+-keep class org.bouncycastle.crypto.signers.MLDSASigner { *; }
+-keep class org.bouncycastle.crypto.params.MLDSA* { *; }
+-keep class org.bouncycastle.crypto.agreement.X25519Agreement { *; }
+-keep class org.bouncycastle.crypto.generators.X25519KeyPairGenerator { *; }
+-keep class org.bouncycastle.crypto.params.X25519* { *; }

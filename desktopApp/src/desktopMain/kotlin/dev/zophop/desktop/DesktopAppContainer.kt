@@ -436,6 +436,33 @@ class DesktopAppContainer(
                     },
             )
 
+        notificationManager.replyHandler = { chatId, replyText ->
+            val peerId = if (chatId.startsWith("p2p:")) chatId.removePrefix("p2p:").trim() else ""
+            if (peerId.isNotBlank() && replyText.isNotBlank()) {
+                scope.launch {
+                    val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId)
+                    if (peer != null) {
+                        sendChatMessage(peer = peer, body = replyText)
+                    }
+                }
+            }
+        }
+        notificationManager.customActionHandler = { chatId, actionId, _ ->
+            when (actionId) {
+                DesktopNotificationManager.ACTION_MARK_READ ->
+                    if (chatId.isNotBlank()) {
+                        scope.launch { markChatAsReadWithSync(chatId) }
+                    }
+                DesktopNotificationManager.ACTION_ANSWER -> {
+                    notificationManager.activateWindowHandler()
+                    callCoordinator.acceptIncomingCall()
+                }
+                DesktopNotificationManager.ACTION_DECLINE -> {
+                    callCoordinator.rejectIncomingCall()
+                }
+            }
+        }
+
         p2pServer =
             P2pTlsServer(
                 credentialRepository = credentialRepository,

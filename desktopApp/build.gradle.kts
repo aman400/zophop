@@ -76,6 +76,7 @@ kotlin {
 
                 implementation(libs.okhttp)
                 implementation(libs.kotlinx.serialization.json)
+                implementation(libs.kotlinx.coroutines.swing)
                 implementation(libs.webrtc.java)
                 implementation("dev.onvoid.webrtc:webrtc-java:${libs.versions.webrtcJava.get()}:$webrtcNativeClassifier")
                 implementation(libs.jmdns)

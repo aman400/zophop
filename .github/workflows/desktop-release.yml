@@ -50,7 +50,10 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Grant Execute Permission for Gradlew
-        run: chmod +x gradlew
+        run: chmod +x gradlew desktopApp/native/macos/build_notifier.sh
+
+      - name: Build macOS Notification Helper (ZopHopNotifier.app)
+        run: ./desktopApp/native/macos/build_notifier.sh
 
       - name: Build macOS DMG
         run: ./gradlew :desktopApp:packageDmg --stacktrace
@@ -89,7 +92,10 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Grant Execute Permission for Gradlew
-        run: chmod +x gradlew
+        run: chmod +x gradlew desktopApp/native/macos/build_notifier.sh
+
+      - name: Build macOS Notification Helper (ZopHopNotifier.app)
+        run: ./desktopApp/native/macos/build_notifier.sh
 
       - name: Build macOS DMG (x86_64)
         run: ./gradlew :desktopApp:packageDmg --stacktrace
