@@ -106,13 +106,24 @@ object MacOsNativeNotificationBridge : NativeDesktopNotificationBridge {
             proc.outputStream.bufferedWriter().use {
                 it.write(json.encodeToString(wire))
             }
-            val output = proc.inputStream.bufferedReader().readText().trim()
+            val outputRef = java.util.concurrent.atomic.AtomicReference("")
+            val readerThread =
+                Thread {
+                    outputRef.set(
+                        runCatching { proc.inputStream.bufferedReader().readText().trim() }.getOrDefault(""),
+                    )
+                }.apply {
+                    isDaemon = true
+                    name = "zophop-macos-notifier-reader"
+                    start()
+                }
             val exited = proc.waitFor(70L, TimeUnit.SECONDS)
             if (!exited) {
                 proc.destroyForcibly()
                 return@runCatching true
             }
-            parseHelperOutput(payload, output)?.let(onEvent)
+            readerThread.join(1_000L)
+            parseHelperOutput(payload, outputRef.get())?.let(onEvent)
             true
         }.getOrDefault(false)
     }
