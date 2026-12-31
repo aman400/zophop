@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -91,19 +90,21 @@ class AppointmentAttachmentSourcePlugin(
 
     @Composable
     override fun Icon(modifier: Modifier) {
-        Box(
-            modifier =
-                modifier
-                    .size(52.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF4F46E5).copy(alpha = 0.14f)),
-            contentAlignment = Alignment.Center,
+        val tint = Color(0xFF4F46E5)
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = tint.copy(alpha = 0.14f),
+            border = androidx.compose.foundation.BorderStroke(0.5.dp, tint.copy(alpha = 0.25f)),
+            modifier = modifier.size(56.dp),
         ) {
-            Icon(
-                imageVector = Icons.Default.Event,
-                contentDescription = "Event",
-                tint = Color(0xFF4F46E5),
-            )
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Default.Event,
+                    contentDescription = "Event",
+                    tint = tint,
+                    modifier = Modifier.size(26.dp),
+                )
+            }
         }
     }
 

@@ -238,34 +238,36 @@ internal fun ImmichAppExtensionCard(
                 )
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+            if (hasImmich) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
-            // Auto-save settings moved from ChatSettingsScreen
-            ImmichToggleRow(
-                title = "Auto-save incoming photos",
-                subtitle = "Batches and deduplicates received photos to Immich",
-                checked = autoSaveImages,
-                enabled = hasImmich,
-                testTag = "immich_auto_save_images_switch",
-                onCheckedChange = onToggleAutoSaveImages,
-            )
-            ImmichToggleRow(
-                title = "Auto-save incoming videos",
-                subtitle = "Batches and deduplicates received videos to Immich",
-                checked = autoSaveVideos,
-                enabled = hasImmich,
-                testTag = "immich_auto_save_videos_switch",
-                onCheckedChange = onToggleAutoSaveVideos,
-            )
-            if (autoSaveImages || autoSaveVideos) {
+                // Auto-save settings moved from ChatSettingsScreen
                 ImmichToggleRow(
-                    title = "Wi-Fi only",
-                    subtitle = "Wait for unmetered Wi-Fi before uploading",
-                    checked = wifiOnly,
-                    enabled = hasImmich,
-                    testTag = "immich_auto_save_wifi_only_switch",
-                    onCheckedChange = onToggleWifiOnly,
+                    title = "Auto-save incoming photos",
+                    subtitle = "Batches and deduplicates received photos to Immich",
+                    checked = autoSaveImages,
+                    enabled = true,
+                    testTag = "immich_auto_save_images_switch",
+                    onCheckedChange = onToggleAutoSaveImages,
                 )
+                ImmichToggleRow(
+                    title = "Auto-save incoming videos",
+                    subtitle = "Batches and deduplicates received videos to Immich",
+                    checked = autoSaveVideos,
+                    enabled = true,
+                    testTag = "immich_auto_save_videos_switch",
+                    onCheckedChange = onToggleAutoSaveVideos,
+                )
+                if (autoSaveImages || autoSaveVideos) {
+                    ImmichToggleRow(
+                        title = "Wi-Fi only",
+                        subtitle = "Wait for unmetered Wi-Fi before uploading",
+                        checked = wifiOnly,
+                        enabled = true,
+                        testTag = "immich_auto_save_wifi_only_switch",
+                        onCheckedChange = onToggleWifiOnly,
+                    )
+                }
             }
         }
     }

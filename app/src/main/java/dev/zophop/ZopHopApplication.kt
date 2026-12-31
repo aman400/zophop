@@ -72,6 +72,7 @@ class ZopHopApplication :
         super.onCreate()
         dev.zophop.plugin.api.miniapp.MiniAppRegistry.register(dev.zophop.plugin.immich.ImmichMiniAppPlugin)
         initializeAppointmentsMiniApp()
+        initializePeriodsMiniApp()
         connectivityMonitor.register()
         companionHubManager.setActiveLiveLocationsProvider {
             liveLocationCoordinator.liveSessions.value.values
@@ -322,6 +323,124 @@ class ZopHopApplication :
         }
     }
 
+    private fun initializePeriodsMiniApp() {
+        val storageRepo = dev.zophop.data.MiniAppStorageRepository(appDatabase.miniAppStorageDao())
+        val storage =
+            dev.zophop.ui.appointments.RoomMiniAppStorageAdapter(
+                appId = dev.zophop.plugin.periods.PeriodsMiniAppPlugin.APP_ID,
+                repository = storageRepo,
+            )
+        val periodRepo = dev.zophop.plugin.periods.PeriodRepository(storage = storage)
+        periodRepo.isEnabledProvider = {
+            dev.zophop.plugin.api.miniapp.MiniAppRegistry.isEnabled(
+                dev.zophop.plugin.periods.PeriodsMiniAppPlugin.APP_ID,
+            )
+        }
+        periodRepo.reminderHook =
+            object : dev.zophop.plugin.periods.PeriodReminderHook {
+                override fun onScheduleNextPeriod(
+                    triggerAtMs: Long,
+                    daysBefore: Int,
+                    discreet: Boolean,
+                ) {
+                    dev.zophop.worker.PeriodReminderScheduler.schedulePeriodReminder(
+                        this@ZopHopApplication,
+                        triggerAtMs,
+                        daysBefore,
+                        discreet,
+                    )
+                }
+
+                override fun onScheduleLateCheckIn(
+                    triggerAtMs: Long,
+                    discreet: Boolean,
+                ) {
+                    dev.zophop.worker.PeriodReminderScheduler.scheduleLateCheckIn(
+                        this@ZopHopApplication,
+                        triggerAtMs,
+                        discreet,
+                    )
+                }
+
+                override fun onScheduleOvulation(
+                    triggerAtMs: Long,
+                    discreet: Boolean,
+                ) {
+                    dev.zophop.worker.PeriodReminderScheduler.scheduleOvulationReminder(
+                        this@ZopHopApplication,
+                        triggerAtMs,
+                        discreet,
+                    )
+                }
+
+                override fun onScheduleDailyLog(
+                    hour: Int,
+                    minute: Int,
+                    discreet: Boolean,
+                ) {
+                    dev.zophop.worker.PeriodReminderScheduler.scheduleDailyLogReminder(
+                        this@ZopHopApplication,
+                        hour,
+                        minute,
+                        discreet,
+                    )
+                }
+
+                override fun onCancelAll() {
+                    dev.zophop.worker.PeriodReminderScheduler.cancelAll(this@ZopHopApplication)
+                }
+            }
+        periodRepo.syncHook =
+            object : dev.zophop.plugin.periods.PeriodSyncHook {
+                override suspend fun onSendEnvelope(
+                    peerId: String,
+                    envelopeJson: String,
+                ): Boolean =
+                    p2pServiceManager.sendMiniAppEnvelope(
+                        peerId = peerId,
+                        appId = dev.zophop.plugin.periods.PeriodsMiniAppPlugin.APP_ID,
+                        payloadJson = envelopeJson,
+                    )
+            }
+        dev.zophop.plugin.periods.PeriodsMiniAppPlugin.activeRepository = periodRepo
+        dev.zophop.plugin.api.miniapp.MiniAppRegistry.register(
+            dev.zophop.plugin.periods.PeriodsMiniAppPlugin,
+        )
+        // Disabled by default: only enable when explicitly opted in via KEY_ENABLED_MINI_APPS
+        val prefs = getSharedPreferences(MINI_APP_PREFS_NAME, MODE_PRIVATE)
+        val explicitlyEnabled = prefs.getStringSet(KEY_ENABLED_MINI_APPS, emptySet()).orEmpty()
+        val explicitlyDisabled = prefs.getStringSet(KEY_DISABLED_MINI_APPS, emptySet()).orEmpty()
+        val periodsEnabled =
+            dev.zophop.plugin.periods.PeriodsMiniAppPlugin.APP_ID in explicitlyEnabled &&
+                dev.zophop.plugin.periods.PeriodsMiniAppPlugin.APP_ID !in explicitlyDisabled
+        dev.zophop.plugin.api.miniapp.MiniAppRegistry.setEnabled(
+            dev.zophop.plugin.periods.PeriodsMiniAppPlugin.APP_ID,
+            periodsEnabled,
+        )
+        dev.zophop.core.ui.miniapp.MiniAppUiRegistry.registerStandaloneScreen(
+            dev.zophop.ui.periods.PeriodsScreenContribution(periodRepo),
+        )
+        dev.zophop.core.ui.miniapp.MiniAppUiRegistry.registerAttachmentSource(
+            dev.zophop.ui.periods.PeriodAttachmentSourcePlugin(periodRepo),
+        )
+        dev.zophop.core.ui.miniapp.MiniAppUiRegistry.registerCardRenderer(
+            dev.zophop.ui.periods.PeriodCardRenderer(),
+        )
+        if (periodsEnabled) {
+            appScope.launch {
+                runCatching {
+                    dev.zophop.worker.PeriodReminderScheduler.rescheduleIfEnabled(
+                        this@ZopHopApplication,
+                        periodRepo,
+                    )
+                }
+                runCatching {
+                    periodRepo.syncEnabledPartners()
+                }
+            }
+        }
+    }
+
     fun notifyCompanionConfigChanged() {
         if (::companionHubManager.isInitialized) {
             companionHubManager.scheduleConfigSyncBroadcast()
@@ -332,5 +451,6 @@ class ZopHopApplication :
         private const val BACKUP_TEMP_MAX_AGE_MS = 10L * 60 * 1000
         const val MINI_APP_PREFS_NAME = "zophop_mini_apps"
         const val KEY_DISABLED_MINI_APPS = "disabled_mini_apps"
+        const val KEY_ENABLED_MINI_APPS = "enabled_mini_apps"
     }
 }

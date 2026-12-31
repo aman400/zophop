@@ -174,6 +174,7 @@ dependencies {
     implementation(project(":plugins:gotify"))
     implementation(project(":plugins:immich-kmp"))
     implementation(project(":plugins:appointments-kmp"))
+    implementation(project(":plugins:periods-kmp"))
     implementation(project(":plugins:notification"))
     implementation(project(":plugins:p2p"))
     implementation(project(":external:telegram-kmp"))

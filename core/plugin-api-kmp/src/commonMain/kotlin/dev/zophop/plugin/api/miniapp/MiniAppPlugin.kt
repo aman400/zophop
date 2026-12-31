@@ -75,6 +75,8 @@ interface MiniAppPlugin {
         get() = emptySet()
     val isLocalOnly: Boolean
         get() = false
+    val defaultEnabled: Boolean
+        get() = true
     val resourceHints: MiniAppResourceHints
         get() = MiniAppResourceHints()
     val backupPolicy: MiniAppBackupPolicy

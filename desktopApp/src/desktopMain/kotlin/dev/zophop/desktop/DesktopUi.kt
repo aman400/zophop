@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Spa
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -103,6 +104,7 @@ enum class DesktopTab {
     CALLS,
     NOTIFICATIONS,
     CREDENTIALS,
+    CYCLE_TRACKER,
     SETTINGS,
 }
 
@@ -354,6 +356,8 @@ fun DesktopApp(
                                         onOpenSettings = {},
                                     )
                                 }
+                            DesktopTab.CYCLE_TRACKER ->
+                                dev.zophop.desktop.periods.DesktopCycleTrackerPane(container)
                             DesktopTab.SETTINGS ->
                                 DesktopSettingsPane(
                                     container = container,
@@ -612,6 +616,11 @@ private fun DesktopNavigationRail(
                 icon = { Icon(Icons.Default.Lock, contentDescription = "Credentials") },
             )
         }
+        NavigationRailItem(
+            selected = selectedTab == DesktopTab.CYCLE_TRACKER,
+            onClick = { onSelectTab(DesktopTab.CYCLE_TRACKER) },
+            icon = { Icon(Icons.Default.Spa, contentDescription = "Cycle Tracker") },
+        )
         Spacer(Modifier.weight(1f))
         if (showFindMyPhone) {
             val tooltipText = if (isPhoneRinging) "Stop ringing phone" else "Find My Phone (ring)"

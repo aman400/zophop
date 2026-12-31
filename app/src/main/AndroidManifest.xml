@@ -223,6 +223,17 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".receiver.PeriodReminderReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="dev.zophop.ACTION_PERIOD_REMINDER" />
+                <action android:name="dev.zophop.ACTION_OVULATION_REMINDER" />
+                <action android:name="dev.zophop.ACTION_PERIOD_LATE_CHECKIN" />
+                <action android:name="dev.zophop.ACTION_PERIOD_DAILY_LOG" />
+            </intent-filter>
+        </receiver>
+
         <!-- Android 14+ (API 34+) Foreground Service with remoteMessaging type for P2P messaging & listener -->
         <service
             android:name=".service.SmsForwarderService"

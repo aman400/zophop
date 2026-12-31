@@ -216,6 +216,7 @@ class DesktopAppContainer(
         BuiltInPluginRegistry.registerModule(ImmichPluginModule)
         dev.zophop.plugin.api.miniapp.MiniAppRegistry.register(dev.zophop.plugin.immich.ImmichMiniAppPlugin)
         initializeDesktopAppointmentsMiniApp()
+        initializeDesktopPeriodsMiniApp()
 
         p2pClient = P2pClient()
         preconditionEvaluator =
@@ -791,6 +792,120 @@ class DesktopAppContainer(
             }
             runCatching {
                 appointmentRepo.flushPendingSync()
+            }
+        }
+    }
+
+    lateinit var periodsRepository: dev.zophop.plugin.periods.PeriodRepository
+        private set
+
+    fun setDesktopPeriodsEnabled(enabled: Boolean) {
+        dev.zophop.plugin.api.miniapp.MiniAppRegistry.setEnabled(
+            dev.zophop.plugin.periods.PeriodsMiniAppPlugin.APP_ID,
+            enabled,
+        )
+        runCatching {
+            val prefs = java.util.prefs.Preferences.userRoot().node("dev/zophop/miniapps")
+            prefs.putBoolean("periods_enabled", enabled)
+            prefs.flush()
+        }
+        if (!enabled) {
+            desktopPeriodsScheduler?.cancelAll()
+        } else {
+            scope.launch(Dispatchers.IO) {
+                periodsRepository.hydrateIfNeeded()
+                periodsRepository.rescheduleReminders()
+            }
+        }
+    }
+
+    private var desktopPeriodsScheduler: dev.zophop.desktop.periods.DesktopPeriodReminderScheduler? = null
+
+    private fun initializeDesktopPeriodsMiniApp() {
+        val storageRepo = dev.zophop.data.MiniAppStorageRepository(database.miniAppStorageDao())
+        val storage =
+            dev.zophop.desktop.appointments.DesktopMiniAppStorageAdapter(
+                appId = dev.zophop.plugin.periods.PeriodsMiniAppPlugin.APP_ID,
+                repository = storageRepo,
+            )
+        val periodRepo = dev.zophop.plugin.periods.PeriodRepository(storage = storage)
+        periodsRepository = periodRepo
+        val scheduler = dev.zophop.desktop.periods.DesktopPeriodReminderScheduler(notificationManager)
+        desktopPeriodsScheduler = scheduler
+        periodRepo.isEnabledProvider = {
+            dev.zophop.plugin.api.miniapp.MiniAppRegistry.isEnabled(
+                dev.zophop.plugin.periods.PeriodsMiniAppPlugin.APP_ID,
+            )
+        }
+        periodRepo.reminderHook =
+            object : dev.zophop.plugin.periods.PeriodReminderHook {
+                override fun onScheduleNextPeriod(triggerAtMs: Long, daysBefore: Int, discreet: Boolean) {
+                    scheduler.scheduleNextPeriod(triggerAtMs, daysBefore, discreet)
+                }
+
+                override fun onScheduleLateCheckIn(triggerAtMs: Long, discreet: Boolean) {
+                    scheduler.scheduleLateCheckIn(triggerAtMs, discreet)
+                }
+
+                override fun onScheduleOvulation(triggerAtMs: Long, discreet: Boolean) {
+                    scheduler.scheduleOvulation(triggerAtMs, discreet)
+                }
+
+                override fun onScheduleDailyLog(hour: Int, minute: Int, discreet: Boolean) {
+                    scheduler.scheduleDailyLog(hour, minute, discreet)
+                }
+
+                override fun onCancelAll() {
+                    scheduler.cancelAll()
+                }
+            }
+        periodRepo.syncHook =
+            object : dev.zophop.plugin.periods.PeriodSyncHook {
+                override suspend fun onSendEnvelope(
+                    peerId: String,
+                    envelopeJson: String,
+                ): Boolean {
+                    val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId) ?: return false
+                    val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+                    val wireBody =
+                        dev.zophop.data.ChatRichContentCodec.encodeMiniAppEnvelopeWireBody(
+                            appId = dev.zophop.plugin.periods.PeriodsMiniAppPlugin.APP_ID,
+                            payloadJson = envelopeJson,
+                        )
+                    return p2pClient
+                        .sendMessage(
+                            P2pMessageSendRequest(
+                                peer = peer,
+                                localIdentity = identity,
+                                topic = dev.zophop.data.ChatRichLimits.MINI_APP_ENVELOPE_TOPIC,
+                                body = wireBody,
+                                messageId = "mini_${java.util.UUID.randomUUID()}",
+                            ),
+                        ).isSuccess
+                }
+            }
+        dev.zophop.plugin.periods.PeriodsMiniAppPlugin.activeRepository = periodRepo
+        dev.zophop.plugin.api.miniapp.MiniAppRegistry.register(
+            dev.zophop.plugin.periods.PeriodsMiniAppPlugin,
+        )
+        // Disabled by default until explicitly enabled in Desktop UI
+        val enabled =
+            runCatching {
+                java.util.prefs.Preferences.userRoot().node("dev/zophop/miniapps").getBoolean("periods_enabled", false)
+            }.getOrDefault(false)
+        dev.zophop.plugin.api.miniapp.MiniAppRegistry.setEnabled(
+            dev.zophop.plugin.periods.PeriodsMiniAppPlugin.APP_ID,
+            enabled,
+        )
+        dev.zophop.core.ui.miniapp.MiniAppUiRegistry.registerCardRenderer(
+            dev.zophop.desktop.periods.DesktopPeriodCardRenderer(),
+        )
+        if (enabled) {
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    periodRepo.hydrateIfNeeded()
+                    periodRepo.rescheduleReminders()
+                }
             }
         }
     }
