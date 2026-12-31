@@ -72,6 +72,7 @@ fun WorkflowEditorScreen(
     hasPostNotificationsPermission: Boolean = true,
     hasSmsPermission: Boolean = true,
     isLockEnabled: Boolean = false,
+    companionDevices: List<Pair<String, String>> = emptyList(),
     onBack: () -> Unit,
     onSaveWorkflow: (Workflow) -> Unit,
     onTestRunWorkflow: (Workflow, (String) -> Unit) -> Unit,
@@ -144,6 +145,7 @@ fun WorkflowEditorScreen(
                         hasPostNotificationsPermission = hasPostNotificationsPermission,
                         hasSmsPermission = hasSmsPermission,
                         isLockEnabled = isLockEnabled,
+                        companionDevices = companionDevices,
                         onDismiss = {
                             val currentEditingId = editingNode?.id
                             if (currentEditingId != null && unsavedNodeIds.contains(currentEditingId)) {
@@ -683,6 +685,7 @@ private fun WorkflowEditingNodeSheet(
     hasPostNotificationsPermission: Boolean,
     hasSmsPermission: Boolean,
     isLockEnabled: Boolean = false,
+    companionDevices: List<Pair<String, String>> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (WorkflowNode) -> Unit,
     onSaveCredential: ((Credential) -> Unit)?,
@@ -722,6 +725,7 @@ private fun WorkflowEditingNodeSheet(
         hasPostNotificationsPermission = hasPostNotificationsPermission,
         hasSmsPermission = hasSmsPermission,
         isLockEnabled = isLockEnabled,
+        companionDevices = companionDevices,
         onDismiss = onDismiss,
         onSave = onSave,
         onSaveCredential = onSaveCredential,

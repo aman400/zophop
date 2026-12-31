@@ -75,19 +75,20 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.zophop.core.ui.components.CredentialBottomSheet
-import dev.zophop.core.ui.components.HeaderInputEditor
 import dev.zophop.core.ui.components.InfoTooltipField
-import dev.zophop.core.ui.components.QueryParamsInputEditor
 import dev.zophop.core.ui.components.SearchableDropdownSelector
 import dev.zophop.core.ui.components.ZopHopSpriteBackdrop
 import dev.zophop.data.PreconditionEntity
 import dev.zophop.data.toDomain
 import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
 import dev.zophop.domain.model.Credential
-import dev.zophop.domain.model.CredentialType
 import dev.zophop.domain.model.WorkflowNode
 import dev.zophop.domain.model.optString
 import dev.zophop.domain.model.parseJsonObjectSafe
+import dev.zophop.ui.workflows.config.DefaultNodeConfigFieldRegistry
+import dev.zophop.ui.workflows.config.DefaultNodeConfigWidgetRegistry
+import dev.zophop.ui.workflows.config.LocalNodeConfigHost
+import dev.zophop.ui.workflows.config.NodeConfigHost
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -102,6 +103,7 @@ fun NodeConfigBottomSheet(
     hasPostNotificationsPermission: Boolean = true,
     hasSmsPermission: Boolean = true,
     isLockEnabled: Boolean = false,
+    companionDevices: List<Pair<String, String>> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (WorkflowNode) -> Unit,
     onSaveCredential: ((Credential) -> Unit)? = null,
@@ -246,10 +248,17 @@ fun NodeConfigBottomSheet(
     var showCreateCredSheet by remember { mutableStateOf(false) }
     var showCurlImportDialog by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    val isHttpActionNode = remember(node.type) { node.type.contains("HTTP_ACTION", ignoreCase = true) }
     val chatNotifMissingPerm =
         remember(node.type, configStateMap["notifyMode"], permissionCheckTrigger, hasPostNotificationsPermission) {
             isChatNotificationPermissionMissing(context, node.type, configStateMap)
+        }
+    val nodeWidget =
+        remember(node.type, pluginManifest, chatNotifMissingPerm) {
+            DefaultNodeConfigWidgetRegistry.resolve(
+                nodeType = node.type,
+                pluginManifest = pluginManifest,
+                isChatNotifPermissionMissing = chatNotifMissingPerm,
+            )
         }
 
     BackHandler(enabled = true) {
@@ -261,7 +270,7 @@ fun NodeConfigBottomSheet(
             containerColor = Color.Transparent,
             topBar = {
                 NodeConfigTopBar(
-                    isHttpActionNode = isHttpActionNode,
+                    isHttpActionNode = nodeWidget.supportsCurlImport,
                     onDismiss = onDismiss,
                     onOpenCurlImport = { showCurlImportDialog = true },
                 )
@@ -335,69 +344,73 @@ fun NodeConfigBottomSheet(
                     singleLine = true,
                 )
 
-                // Permission Warning Banner
-                permissionSummary?.let { summary ->
-                    NodeConfigPermissionBanner(
-                        permissionSummary = summary,
-                        onRequestPermission = requestPermissionAction,
-                    )
-                }
-                if (permissionSummary == null && chatNotifMissingPerm) {
-                    NodeConfigPermissionBanner(
-                        permissionSummary = "Notification permission required for Chat Notification",
-                        onRequestPermission = {
-                            if (Build.VERSION.SDK_INT >= 33) {
-                                multiplePermissionsLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
-                            }
-                        },
-                    )
-                }
-
-                if (isExternalPluginMissing(hasResolvedManifest, pluginManifest, node.type)) {
-                    NodeConfigMissingPluginBanner(nodeType = node.type)
-                }
-
-                if (isHttpActionNode) {
-                    HttpCurlImportBanner(
-                        onOpenImportDialog = { showCurlImportDialog = true },
-                    )
-                }
-
-                // Credential attachment selector for Actions
-                if (isCredentialSupported(node.type, pluginManifest)) {
-                    val resolvedManifest =
-                        pluginManifest ?: BuiltInPluginRegistry.getBuiltInManifestByTypeId(node.type)
-                    SubtleSectionDivider()
-                    NodeConfigCredentialSelector(
-                        credentials = credentials,
-                        requiredCredentialType = resolvedManifest?.requiredCredentialType,
-                        credentialId = credentialId,
-                        onCredentialSelected = { selectedCred ->
-                            credentialId = selectedCred?.id.orEmpty()
-                            configStateMap =
-                                WorkflowUiHelper.applyCredentialDefaultsToConfig(
-                                    nodeType = node.type,
-                                    pluginManifest = pluginManifest,
-                                    currentConfig = configStateMap,
-                                    credential = selectedCred,
-                                )
-                        },
-                        onCreateNewClick = { showCreateCredSheet = true },
-                    )
-                }
-
-                // Dynamic Manifest-Driven Config Fields
                 val selectedCred = credentials.find { it.id == credentialId }
-                NodeConfigDynamicSchemaSections(
-                    pluginManifest = pluginManifest,
-                    configStateMap = configStateMap,
-                    availableVariables = availableVariables,
-                    onFieldChange = { key, newValue ->
-                        configStateMap = configStateMap + (key to newValue)
-                    },
-                    selectedCredential = selectedCred,
-                    isLockEnabled = isLockEnabled,
-                )
+                val nodeConfigHost =
+                    remember(
+                        configStateMap,
+                        availableVariables,
+                        selectedCred,
+                        isLockEnabled,
+                        companionDevices,
+                    ) {
+                        NodeConfigHost(
+                            configStateMap = configStateMap,
+                            availableVariables = availableVariables,
+                            selectedCredential = selectedCred,
+                            isLockEnabled = isLockEnabled,
+                            companionDevices = companionDevices,
+                            onFieldChange = { key, newValue ->
+                                configStateMap = configStateMap + (key to newValue)
+                            },
+                            onOpenCurlImport = { showCurlImportDialog = true },
+                            onRequestPostNotifications = {
+                                if (Build.VERSION.SDK_INT >= 33) {
+                                    multiplePermissionsLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+                                }
+                            },
+                        )
+                    }
+
+                CompositionLocalProvider(LocalNodeConfigHost provides nodeConfigHost) {
+                    // Permission Warning Banner
+                    permissionSummary?.let { summary ->
+                        NodeConfigPermissionBanner(
+                            permissionSummary = summary,
+                            onRequestPermission = requestPermissionAction,
+                        )
+                    }
+                    if (permissionSummary == null) {
+                        nodeWidget.TopBanners(
+                            hasResolvedManifest = hasResolvedManifest,
+                            pluginManifest = pluginManifest,
+                        )
+                    }
+
+                    // Credential attachment selector for Actions
+                    if (isCredentialSupported(node.type, pluginManifest)) {
+                        val resolvedManifest =
+                            pluginManifest ?: BuiltInPluginRegistry.getBuiltInManifestByTypeId(node.type)
+                        SubtleSectionDivider()
+                        NodeConfigCredentialSelector(
+                            credentials = credentials,
+                            requiredCredentialType = resolvedManifest?.requiredCredentialType,
+                            credentialId = credentialId,
+                            onCredentialSelected = { selected ->
+                                credentialId = selected?.id.orEmpty()
+                                configStateMap =
+                                    WorkflowUiHelper.applyCredentialDefaultsToConfig(
+                                        nodeType = node.type,
+                                        pluginManifest = pluginManifest,
+                                        currentConfig = configStateMap,
+                                        credential = selected,
+                                    )
+                            },
+                            onCreateNewClick = { showCreateCredSheet = true },
+                        )
+                    }
+
+                    nodeWidget.Content(pluginManifest = pluginManifest)
+                }
 
                 if (canShowPreconditionsGuard) {
                     SubtleSectionDivider()
@@ -519,254 +532,6 @@ private fun applyParsedCurlToConfig(
         )
 
 @Composable
-private fun RenderDynamicConfigField(
-    field: dev.zophop.plugin.api.ConfigFieldSpec,
-    currentVal: String,
-    onValueChange: (String) -> Unit,
-    availableVariables: List<String> = emptyList(),
-    selectedCredential: Credential? = null,
-    isLockEnabled: Boolean = false,
-) {
-    when (field.key) {
-        "packageFilter" -> {
-            TargetAppMultiSelectPicker(
-                selectedPackagesString = currentVal,
-                onPackagesChanged = onValueChange,
-            )
-        }
-        "testPackageName" -> {
-            SingleAppDropdownSelector(
-                selectedPackage = currentVal,
-                onPackageSelected = onValueChange,
-            )
-        }
-        else -> {
-            RenderGenericField(
-                field = field,
-                currentVal = currentVal,
-                onValueChange = onValueChange,
-                availableVariables = availableVariables,
-                selectedCredential = selectedCredential,
-                isLockEnabled = isLockEnabled,
-            )
-        }
-    }
-}
-
-@Composable
-private fun RenderGenericField(
-    field: dev.zophop.plugin.api.ConfigFieldSpec,
-    currentVal: String,
-    onValueChange: (String) -> Unit,
-    availableVariables: List<String>,
-    selectedCredential: Credential?,
-    isLockEnabled: Boolean = false,
-) {
-    when (field) {
-        is dev.zophop.plugin.api.ConfigFieldSpec.TextField -> {
-            RenderTextFieldConfig(
-                field = field,
-                currentVal = currentVal,
-                onValueChange = onValueChange,
-                availableVariables = availableVariables,
-                selectedCredential = selectedCredential,
-                isLockEnabled = isLockEnabled,
-            )
-        }
-        is dev.zophop.plugin.api.ConfigFieldSpec.DropdownField -> {
-            RenderDropdownConfig(
-                field = field,
-                currentVal = currentVal,
-                onValueChange = onValueChange,
-            )
-        }
-        is dev.zophop.plugin.api.ConfigFieldSpec.CodeTemplateField -> {
-            RenderCodeTemplateConfig(
-                field = field,
-                currentVal = currentVal,
-                onValueChange = onValueChange,
-                availableVariables = availableVariables,
-                selectedCredential = selectedCredential,
-                isLockEnabled = isLockEnabled,
-            )
-        }
-    }
-}
-
-@Composable
-private fun RenderTextFieldConfig(
-    field: dev.zophop.plugin.api.ConfigFieldSpec.TextField,
-    currentVal: String,
-    onValueChange: (String) -> Unit,
-    availableVariables: List<String>,
-    selectedCredential: Credential?,
-    isLockEnabled: Boolean = false,
-) {
-    val isVariableField =
-        (field.key.equals("variable", ignoreCase = true) ||
-            field.key.equals("inputVariable", ignoreCase = true) ||
-            field.key.endsWith("Variable", ignoreCase = true)) &&
-            availableVariables.isNotEmpty()
-
-    val isTokenField =
-        field.isSecret ||
-            field.key.equals("token", ignoreCase = true) ||
-            field.key.equals("appToken", ignoreCase = true) ||
-            field.key.equals("botToken", ignoreCase = true) ||
-            field.key.equals("password", ignoreCase = true)
-
-    val placeholder = computeEffectivePlaceholder(field, currentVal, selectedCredential, isTokenField)
-
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        AutocompleteTextField(
-            value = currentVal,
-            onValueChange = onValueChange,
-            label = field.label,
-            tooltipText = field.tooltip ?: field.label,
-            placeholder = placeholder,
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = field.singleLine,
-            minLines = field.minLines,
-            availableVariables = availableVariables,
-            insertRawVariable = isVariableField,
-            isSecret = isTokenField,
-            isLockEnabled = isLockEnabled,
-        )
-
-        if (isTokenField && selectedCredential != null) {
-            val credToken =
-                selectedCredential.dataMap[field.key].takeUnless { it.isNullOrBlank() }
-                    ?: selectedCredential.dataMap["token"].takeUnless { it.isNullOrBlank() }
-                    ?: selectedCredential.dataMap["appToken"].takeUnless { it.isNullOrBlank() }
-                    ?: selectedCredential.dataMap["botToken"].takeUnless { it.isNullOrBlank() }
-
-            if (!credToken.isNullOrBlank()) {
-                val helperMsg =
-                    if (currentVal.isBlank()) {
-                        "🔒 Token will be used from credential: ${selectedCredential.name}. Enter value above only to override."
-                    } else {
-                        "✏️ Custom token override active (leave blank to use credential default)."
-                    }
-                Text(
-                    text = helperMsg,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                    modifier = Modifier.padding(start = 4.dp, top = 2.dp),
-                )
-            }
-        }
-    }
-}
-
-private fun computeEffectivePlaceholder(
-    field: dev.zophop.plugin.api.ConfigFieldSpec.TextField,
-    currentVal: String,
-    selectedCredential: Credential?,
-    isTokenField: Boolean,
-): String? {
-    if (currentVal.isNotBlank() || selectedCredential == null || !isTokenField) {
-        return field.placeholder
-    }
-    val credToken =
-        selectedCredential.dataMap[field.key].takeUnless { it.isNullOrBlank() }
-            ?: selectedCredential.dataMap["token"].takeUnless { it.isNullOrBlank() }
-            ?: selectedCredential.dataMap["appToken"].takeUnless { it.isNullOrBlank() }
-            ?: selectedCredential.dataMap["botToken"].takeUnless { it.isNullOrBlank() }
-
-    return if (!credToken.isNullOrBlank()) {
-        if (selectedCredential.name.isNotBlank()) {
-            "Token will be used from credential (${selectedCredential.name})"
-        } else {
-            "Token will be used from credential"
-        }
-    } else {
-        field.placeholder
-    }
-}
-
-@Composable
-private fun RenderDropdownConfig(
-    field: dev.zophop.plugin.api.ConfigFieldSpec.DropdownField,
-    currentVal: String,
-    onValueChange: (String) -> Unit,
-) {
-    val effectiveVal = currentVal.ifBlank { field.options.firstOrNull()?.first ?: "" }
-    androidx.compose.runtime.LaunchedEffect(field.key, currentVal) {
-        if (currentVal.isBlank() && effectiveVal.isNotBlank()) {
-            onValueChange(effectiveVal)
-        }
-    }
-    val selectedLabel = field.options.find { it.first == effectiveVal }?.second ?: effectiveVal
-    SearchableDropdownSelector(
-        selectedItemText = selectedLabel,
-        label = field.label,
-        searchPlaceholder = "Filter ${field.label}...",
-        items = field.options,
-        itemText = { it.second },
-        onItemSelected = { option ->
-            if (option != null) {
-                onValueChange(option.first)
-            }
-        },
-        isItemSelected = { option -> option.first == effectiveVal },
-        showNoneOption = false,
-        tooltipText = field.tooltip ?: field.label,
-        modifier = Modifier.fillMaxWidth(),
-    )
-}
-
-@Composable
-private fun RenderCodeTemplateConfig(
-    field: dev.zophop.plugin.api.ConfigFieldSpec.CodeTemplateField,
-    currentVal: String,
-    onValueChange: (String) -> Unit,
-    availableVariables: List<String>,
-    selectedCredential: Credential? = null,
-    isLockEnabled: Boolean = false,
-) {
-    if (field.key.contains("headers", ignoreCase = true)) {
-        HeaderInputEditor(
-            headersString = currentVal,
-            onHeadersChanged = onValueChange,
-            availableVariables = availableVariables,
-            attachedCredential = selectedCredential,
-            isLockEnabled = isLockEnabled,
-        )
-    } else if (field.key.contains("queryParam", ignoreCase = true) || field.key.equals("params", ignoreCase = true)) {
-        QueryParamsInputEditor(
-            queryParamsString = currentVal,
-            onQueryParamsChanged = onValueChange,
-            availableVariables = availableVariables,
-            isLockEnabled = isLockEnabled,
-        )
-    } else if (field.isTestField || field.key.startsWith("test", ignoreCase = true)) {
-        InfoTooltipField(
-            value = currentVal,
-            onValueChange = onValueChange,
-            label = field.label,
-            tooltipText = field.tooltip ?: field.label,
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = false,
-            minLines = field.minLines,
-        )
-    } else {
-        AutocompleteTextField(
-            value = currentVal,
-            onValueChange = onValueChange,
-            label = field.label,
-            tooltipText = field.tooltip ?: field.label,
-            modifier = Modifier.fillMaxWidth(),
-            minLines = field.minLines,
-            singleLine = field.singleLine,
-            maxLength = field.maxLength,
-            availableVariables = availableVariables,
-            insertRawVariable = false,
-            isLockEnabled = isLockEnabled,
-        )
-    }
-}
-
-@Composable
 private fun NodeConfigErrorBanner(
     errorMessage: String,
     onDismiss: () -> Unit,
@@ -877,13 +642,10 @@ private fun SectionTitleWithInfo(
 }
 
 @Composable
-private fun NodeConfigDynamicSchemaSections(
+internal fun NodeConfigDynamicSchemaSections(
     pluginManifest: dev.zophop.plugin.api.NodePluginManifest?,
     configStateMap: Map<String, String>,
-    availableVariables: List<String>,
     onFieldChange: (String, String) -> Unit,
-    selectedCredential: Credential? = null,
-    isLockEnabled: Boolean = false,
 ) {
     if (pluginManifest == null || pluginManifest.configSchema.isEmpty()) return
 
@@ -896,10 +658,7 @@ private fun NodeConfigDynamicSchemaSections(
         NodeConfigMainFieldsSection(
             mainFields = mainFields,
             configStateMap = configStateMap,
-            availableVariables = availableVariables,
             onFieldChange = onFieldChange,
-            selectedCredential = selectedCredential,
-            isLockEnabled = isLockEnabled,
         )
     }
 
@@ -908,7 +667,6 @@ private fun NodeConfigDynamicSchemaSections(
         NodeConfigTestFieldsSection(
             testFields = testFields,
             configStateMap = configStateMap,
-            availableVariables = availableVariables,
             onFieldChange = onFieldChange,
         )
     }
@@ -918,10 +676,7 @@ private fun NodeConfigDynamicSchemaSections(
 private fun NodeConfigMainFieldsSection(
     mainFields: List<dev.zophop.plugin.api.ConfigFieldSpec>,
     configStateMap: Map<String, String>,
-    availableVariables: List<String>,
     onFieldChange: (String, String) -> Unit,
-    selectedCredential: Credential? = null,
-    isLockEnabled: Boolean = false,
 ) {
     if (mainFields.isEmpty()) return
     Column(
@@ -934,20 +689,17 @@ private fun NodeConfigMainFieldsSection(
 //            subtitle = if (availableVariables.isNotEmpty()) "${availableVariables.size} upstream variables available" else null,
         )
         mainFields.forEach { field ->
-            RenderDynamicConfigField(
-                field = field,
-                currentVal = configStateMap[field.key] ?: "",
+            val fieldWidget = remember(field) { DefaultNodeConfigFieldRegistry.default.resolve(field) }
+            fieldWidget.Content(
+                currentValue = configStateMap[field.key] ?: "",
                 onValueChange = { newValue -> onFieldChange(field.key, newValue) },
-                availableVariables = availableVariables,
-                selectedCredential = selectedCredential,
-                isLockEnabled = isLockEnabled,
             )
         }
     }
 }
 
 @Composable
-private fun NodeConfigPermissionBanner(
+internal fun NodeConfigPermissionBanner(
     permissionSummary: String,
     onRequestPermission: () -> Unit,
 ) {
@@ -1006,7 +758,7 @@ private fun NodeConfigPermissionBanner(
 }
 
 @Composable
-private fun NodeConfigMissingPluginBanner(nodeType: String) {
+internal fun NodeConfigMissingPluginBanner(nodeType: String) {
     Surface(
         color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
         shape = RoundedCornerShape(10.dp),
@@ -1083,10 +835,10 @@ internal fun filterCredentialsForNode(
     credentials: List<Credential>,
     requiredCredentialType: String?,
 ): List<Credential> =
-    credentials.filter { cred ->
-        !cred.type.equals(CredentialType.P2P_IDENTITY, ignoreCase = true) &&
-            CredentialType.isCompatibleWith(cred.type, requiredCredentialType)
-    }
+    dev.zophop.core.ui.workflows.NodeConfigValidatorCommon.filterCredentialsForNode(
+        credentials = credentials,
+        requiredCredentialType = requiredCredentialType,
+    )
 
 private suspend fun findExternalPluginForNode(
     externalPluginRegistry: dev.zophop.domain.engine.plugin.ExternalPluginRegistry,
@@ -1100,7 +852,7 @@ private suspend fun findExternalPluginForNode(
     }
 }
 
-private fun isExternalPluginMissing(
+internal fun isExternalPluginMissing(
     hasResolvedManifest: Boolean,
     pluginManifest: dev.zophop.plugin.api.NodePluginManifest?,
     nodeType: String,
@@ -1145,20 +897,11 @@ private fun hydrateMissingConfigDefaults(
 private fun fillMissingDropdownDefaults(
     manifest: dev.zophop.plugin.api.NodePluginManifest,
     currentMap: Map<String, String>,
-): Map<String, String> {
-    val updatedMap = currentMap.toMutableMap()
-    var changed = false
-    manifest.configSchema.forEach { field ->
-        if (field is dev.zophop.plugin.api.ConfigFieldSpec.DropdownField && field.options.isNotEmpty()) {
-            val current = updatedMap[field.key]?.trim().orEmpty()
-            if (current.isBlank()) {
-                updatedMap[field.key] = field.options.first().first
-                changed = true
-            }
-        }
-    }
-    return if (changed) updatedMap else currentMap
-}
+): Map<String, String> =
+    dev.zophop.core.ui.workflows.NodeConfigValidatorCommon.fillMissingDropdownDefaults(
+        manifest = manifest,
+        currentMap = currentMap,
+    )
 
 private fun findInitialAttachedVaultPrecIds(
     canShowGuard: Boolean,
@@ -1308,7 +1051,6 @@ private fun isPermissionGranted(grantMap: Map<String, Boolean>): Boolean {
 private fun NodeConfigTestFieldsSection(
     testFields: List<dev.zophop.plugin.api.ConfigFieldSpec>,
     configStateMap: Map<String, String>,
-    availableVariables: List<String>,
     onFieldChange: (String, String) -> Unit,
 ) {
     var isTestSectionExpanded by remember { mutableStateOf(true) }
@@ -1357,11 +1099,10 @@ private fun NodeConfigTestFieldsSection(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     testFields.forEach { field ->
-                        RenderDynamicConfigField(
-                            field = field,
-                            currentVal = configStateMap[field.key] ?: "",
+                        val fieldWidget = remember(field) { DefaultNodeConfigFieldRegistry.default.resolve(field) }
+                        fieldWidget.Content(
+                            currentValue = configStateMap[field.key] ?: "",
                             onValueChange = { newValue -> onFieldChange(field.key, newValue) },
-                            availableVariables = availableVariables,
                         )
                     }
                 }

@@ -177,11 +177,11 @@ class AppBackupBridgeTest {
 
     @Test
     fun testGetMissingNodeTypes_distinguishesBuiltInDiscoveredAndMissingExternalPlugins() = runTest {
-        val smtpManifest =
+        val discoveredManifest =
             dev.zophop.plugin.api.NodePluginManifest(
-                typeId = "dev.zophop.plugin.smtp.SMTP_ACTION",
-                displayName = "Send Email (SMTP)",
-                description = "SMTP email",
+                typeId = "com.example.plugin.DISCOVERED_ACTION",
+                displayName = "Custom Discovered Action",
+                description = "Discovered external plugin",
                 category = dev.zophop.plugin.api.NodeCategory.ACTION,
             )
         var discoveredCalled = false
@@ -194,9 +194,9 @@ class AppBackupBridgeTest {
                     plugins =
                         listOf(
                             dev.zophop.domain.engine.plugin.ExternalPluginServiceInfo(
-                                packageName = "dev.zophop.plugin.smtp",
-                                serviceClassName = "dev.zophop.plugin.smtp.SmtpNodePluginService",
-                                manifest = smtpManifest,
+                                packageName = "com.example.plugin",
+                                serviceClassName = "com.example.plugin.CustomNodePluginService",
+                                manifest = discoveredManifest,
                                 apiVersion = 1,
                             ),
                         )
@@ -222,12 +222,12 @@ class AppBackupBridgeTest {
                 listOf(
                     "HTTP_ACTION",
                     "SMS_TRIGGER",
-                    "dev.zophop.plugin.smtp.SMTP_ACTION",
-                    "dev.zophop.plugin.telegram.TELEGRAM_ACTION",
+                    "com.example.plugin.DISCOVERED_ACTION",
+                    "com.example.plugin.MISSING_EXTERNAL_ACTION",
                 ),
             )
 
         assertTrue(discoveredCalled)
-        assertEquals(setOf("dev.zophop.plugin.telegram.TELEGRAM_ACTION"), missing)
+        assertEquals(setOf("com.example.plugin.MISSING_EXTERNAL_ACTION"), missing)
     }
 }

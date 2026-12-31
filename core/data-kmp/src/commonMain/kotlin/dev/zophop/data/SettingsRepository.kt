@@ -51,6 +51,7 @@ data class AppSettings(
     val p2pCallTurnCredentialId: String = "",
     val p2pCallVideoQuality: String = CALL_VIDEO_QUALITY_HD,
     val p2pCallAudioQuality: String = CALL_AUDIO_QUALITY_STANDARD,
+    val p2pCallAutoPipOnScreenShare: Boolean = false,
     val immichCredentialId: String = "",
     val immichAutoSaveImages: Boolean = false,
     val immichAutoSaveVideos: Boolean = false,
@@ -160,6 +161,8 @@ class EncryptedSettingsRepository(
                 getNonBlankString(KEY_P2P_CALL_VIDEO_QUALITY, AppSettings.CALL_VIDEO_QUALITY_HD),
             p2pCallAudioQuality =
                 getNonBlankString(KEY_P2P_CALL_AUDIO_QUALITY, AppSettings.CALL_AUDIO_QUALITY_STANDARD),
+            p2pCallAutoPipOnScreenShare =
+                storage.getBoolean(KEY_P2P_CALL_AUTO_PIP_ON_SCREEN_SHARE, false),
             immichCredentialId = decryptPreferenceString(KEY_IMMICH_CREDENTIAL_ID, ""),
             immichAutoSaveImages = storage.getBoolean(KEY_IMMICH_AUTO_SAVE_IMAGES, false),
             immichAutoSaveVideos = storage.getBoolean(KEY_IMMICH_AUTO_SAVE_VIDEOS, false),
@@ -298,6 +301,7 @@ class EncryptedSettingsRepository(
                 KEY_P2P_CALL_AUDIO_QUALITY,
                 settings.p2pCallAudioQuality.ifBlank { AppSettings.CALL_AUDIO_QUALITY_STANDARD },
             )
+            putBoolean(KEY_P2P_CALL_AUTO_PIP_ON_SCREEN_SHARE, settings.p2pCallAutoPipOnScreenShare)
             putString(KEY_IMMICH_CREDENTIAL_ID, encryptPreferenceValue(settings.immichCredentialId.trim()))
             putBoolean(KEY_IMMICH_AUTO_SAVE_IMAGES, settings.immichAutoSaveImages)
             putBoolean(KEY_IMMICH_AUTO_SAVE_VIDEOS, settings.immichAutoSaveVideos)
@@ -398,6 +402,7 @@ class EncryptedSettingsRepository(
         private const val KEY_P2P_CALL_TURN_CREDENTIAL_ID = "p2p_call_turn_credential_id"
         private const val KEY_P2P_CALL_VIDEO_QUALITY = "p2p_call_video_quality"
         private const val KEY_P2P_CALL_AUDIO_QUALITY = "p2p_call_audio_quality"
+        private const val KEY_P2P_CALL_AUTO_PIP_ON_SCREEN_SHARE = "p2p_call_auto_pip_on_screen_share"
         private const val KEY_IMMICH_CREDENTIAL_ID = "immich_credential_id"
         private const val KEY_IMMICH_AUTO_SAVE_IMAGES = "immich_auto_save_images"
         private const val KEY_IMMICH_AUTO_SAVE_VIDEOS = "immich_auto_save_videos"

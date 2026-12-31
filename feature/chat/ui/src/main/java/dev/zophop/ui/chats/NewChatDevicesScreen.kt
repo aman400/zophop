@@ -97,6 +97,7 @@ fun NewChatDevicesScreen(
     onSendWatchStop: ((peerId: String, chatId: String, sessionId: String) -> Unit)? = null,
     onOpenPairing: () -> Unit = {},
     onOpenChatSettings: () -> Unit = {},
+    listenerBanner: (@Composable () -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     var liveMapViewerTarget by remember { mutableStateOf<Pair<ChatLiveLocationSession, ConnectedChatDevice>?>(null) }
@@ -274,68 +275,76 @@ fun NewChatDevicesScreen(
         },
     ) { innerPadding ->
         if (filteredDevices.isEmpty()) {
-            Box(
+            Column(
                 modifier =
                     Modifier
                         .fillMaxSize()
-                        .padding(innerPadding)
-                        .padding(24.dp),
-                contentAlignment = Alignment.Center,
+                        .padding(innerPadding),
             ) {
-                OutlinedCard(
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+                listenerBanner?.invoke()
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(24.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Column(
-                        modifier = Modifier.padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    OutlinedCard(
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Devices,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(44.dp),
-                        )
-                        Text(
-                            text = if (devices.isEmpty()) "No Connected Devices" else "No Matching Devices",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
-                        )
-                        Text(
-                            text =
-                                if (devices.isEmpty()) {
-                                    "Pair a peer device in the Vault tab to start an encrypted P2P chat."
-                                } else {
-                                    "Try another device name or connection type."
-                                },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        Column(
+                            modifier = Modifier.padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Button(onClick = onOpenPairing) {
-                                Icon(
-                                    imageVector = Icons.Default.QrCode2,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Pair Device")
-                            }
-                            OutlinedButton(onClick = onRefresh, enabled = !isRefreshing) {
-                                Icon(
-                                    imageVector = Icons.Default.Refresh,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Refresh")
+                            Icon(
+                                imageVector = Icons.Default.Devices,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(44.dp),
+                            )
+                            Text(
+                                text = if (devices.isEmpty()) "No Connected Devices" else "No Matching Devices",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center,
+                            )
+                            Text(
+                                text =
+                                    if (devices.isEmpty()) {
+                                        "Pair a peer device in the Vault tab to start an encrypted P2P chat."
+                                    } else {
+                                        "Try another device name or connection type."
+                                    },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Button(onClick = onOpenPairing) {
+                                    Icon(
+                                        imageVector = Icons.Default.QrCode2,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Pair Device")
+                                }
+                                OutlinedButton(onClick = onRefresh, enabled = !isRefreshing) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Refresh")
+                                }
                             }
                         }
                     }
@@ -349,6 +358,11 @@ fun NewChatDevicesScreen(
                         .padding(innerPadding),
                 contentPadding = PaddingValues(vertical = 8.dp),
             ) {
+                if (listenerBanner != null) {
+                    item(key = "p2p_listener_banner", contentType = "listener_banner") {
+                        listenerBanner()
+                    }
+                }
                 item(key = "pair_new_device_action") {
                     Surface(
                         onClick = onOpenPairing,
@@ -413,6 +427,7 @@ fun NewChatDevicesScreen(
                 items(
                     items = filteredDevices,
                     key = { it.peer.peerId },
+                    contentType = { "device_row" },
                 ) { device ->
                     val incomingLiveSession =
                         liveLocationSessions.values.firstOrNull {

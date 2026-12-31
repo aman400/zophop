@@ -132,13 +132,7 @@ object FindMyDeviceAlarmHelper {
             runCatching {
                 val pattern = longArrayOf(0L, 600L, 300L, 600L, 500L)
                 val effect = VibrationEffect.createWaveform(pattern, 0)
-                val vibrator =
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        appContext.getSystemService(VibratorManager::class.java)?.defaultVibrator
-                    } else {
-                        @Suppress("DEPRECATION")
-                        appContext.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-                    }
+                val vibrator = resolveVibrator(appContext)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     val attrs =
                         VibrationAttributes.Builder()
@@ -191,14 +185,7 @@ object FindMyDeviceAlarmHelper {
         activeRingtone = null
 
         runCatching {
-            val vibrator =
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    appContext.getSystemService(VibratorManager::class.java)?.defaultVibrator
-                } else {
-                    @Suppress("DEPRECATION")
-                    appContext.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-                }
-            vibrator?.cancel()
+            resolveVibrator(appContext)?.cancel()
         }
 
         previousAlarmVolume?.let { prev ->
@@ -219,6 +206,14 @@ object FindMyDeviceAlarmHelper {
             appContext.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
         }
     }
+
+    private fun resolveVibrator(appContext: Context): Vibrator? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            appContext.getSystemService(VibratorManager::class.java)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            appContext.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
 
     private fun postNotification(
         context: Context,

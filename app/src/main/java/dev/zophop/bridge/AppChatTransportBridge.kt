@@ -10,7 +10,9 @@ import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatRepository
 import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichContentFormatter
+import dev.zophop.data.ChatRichLimits
 import dev.zophop.data.ChatRichPayload
+import dev.zophop.data.ChatTransferState
 import dev.zophop.data.CredentialRepository
 import dev.zophop.data.PeerLocationSharePolicy
 import dev.zophop.domain.engine.executors.ChatNotificationHelper
@@ -242,7 +244,11 @@ class AppChatTransportBridge
                     chatRepository.updateQueueState(message.id, ChatDeliveryStatus.FAILED, errorMessage = "Media attachment unavailable")
                     return@launch
                 }
-                val completedPayloadJson = ChatRichContentCodec.encodePayload(payload.copy(transferStatus = "COMPLETED"))
+                val isLargeTransfer =
+                    payload.sizeBytes > ChatRichLimits.MAX_INLINE_TRANSFER_BYTES &&
+                        payload.blobId.isBlank()
+                val readyStatus = if (isLargeTransfer) ChatTransferState.PREPARING else ChatTransferState.COMPLETED
+                val completedPayloadJson = ChatRichContentCodec.encodePayload(payload.copy(transferStatus = readyStatus))
                 chatRepository.updateMessagePayloadJson(message.id, completedPayloadJson)
                 val completedMessage = message.copy(payloadJson = completedPayloadJson)
                 p2pServiceManager.enqueueAndSyncOutgoingMessage(completedMessage)
@@ -321,13 +327,18 @@ class AppChatTransportBridge
                                 )
                                 return@withPermit
                             }
+                            val isLargeTransfer =
+                                item.payload.sizeBytes > ChatRichLimits.MAX_INLINE_TRANSFER_BYTES &&
+                                    item.payload.blobId.isBlank()
+                            val readyStatus =
+                                if (isLargeTransfer) ChatTransferState.PREPARING else ChatTransferState.COMPLETED
                             val completedPayloadJson =
                                 ChatRichContentCodec.encodePayload(
                                     item.payload.copy(
                                         albumId = albumId,
                                         albumIndex = idx,
                                         albumTotal = attachments.size,
-                                        transferStatus = "COMPLETED",
+                                        transferStatus = readyStatus,
                                     ),
                                 )
                             chatRepository.updateMessagePayloadJson(msg.id, completedPayloadJson)

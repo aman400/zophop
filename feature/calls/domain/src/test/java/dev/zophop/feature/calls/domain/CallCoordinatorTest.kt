@@ -945,6 +945,81 @@ class CallCoordinatorTest {
             assertEquals(true, media.lastCameraSuspended)
         }
 
+    @Test
+    fun startAndStopScreenShareUpdatesStateAndSendsSignals() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val bridge = FakeCallTransportBridge(localPeerId = "peer-local")
+            val media = FakeCallMediaEngine()
+            val notifier = FakeCallUiNotifier()
+            val coordinator = CallCoordinator(bridge, media, notifier, clock = { 5_000L }, dispatcher = dispatcher)
+
+            coordinator.startOutgoingCall("peer-remote", "Alice", "alice", mediaType = P2pCallMediaType.VIDEO)
+            runCurrent()
+            val invite = bridge.sentSignals.last().second
+            coordinator.onInboundSignal(
+                senderPeerId = "peer-remote",
+                senderName = "Alice",
+                envelopeTimestamp = 5_000L,
+                packet =
+                    P2pCallSignalPacket(
+                        callId = invite.callId,
+                        type = P2pCallSignalType.ANSWER,
+                        mediaType = P2pCallMediaType.VIDEO,
+                        sdp = "fake-answer-sdp",
+                        sentAt = 5_000L,
+                    ),
+            )
+            runCurrent()
+            media.simulateConnected(CallTransportMode.DIRECT_LAN)
+            runCurrent()
+
+            coordinator.startScreenShare("fake-projection-intent")
+            runCurrent()
+
+            assertTrue(coordinator.sessionState.value.isLocalScreenSharing)
+            assertEquals(1, media.startScreenShareCount)
+            val shareSignal = bridge.sentSignals.last().second
+            assertEquals(P2pCallSignalType.SCREEN_SHARE_STATE, shareSignal.type)
+            assertTrue(shareSignal.screenSharing)
+
+            coordinator.stopScreenShare()
+            runCurrent()
+
+            assertFalse(coordinator.sessionState.value.isLocalScreenSharing)
+            assertEquals(1, media.stopScreenShareCount)
+            val stopSignal = bridge.sentSignals.last().second
+            assertEquals(P2pCallSignalType.SCREEN_SHARE_STATE, stopSignal.type)
+            assertFalse(stopSignal.screenSharing)
+
+            // Also verify system-initiated MediaProjection stop callback
+            coordinator.startScreenShare("fake-projection-intent")
+            runCurrent()
+            assertTrue(coordinator.sessionState.value.isLocalScreenSharing)
+            media.simulateLocalScreenShareEnded()
+            runCurrent()
+            assertFalse(coordinator.sessionState.value.isLocalScreenSharing)
+
+            // Verify inbound SCREEN_SHARE_STATE updates remote state
+            coordinator.onInboundSignal(
+                senderPeerId = "peer-remote",
+                senderName = "Alice",
+                envelopeTimestamp = 6_000L,
+                packet =
+                    P2pCallSignalPacket(
+                        callId = invite.callId,
+                        type = P2pCallSignalType.SCREEN_SHARE_STATE,
+                        mediaType = P2pCallMediaType.VIDEO,
+                        videoEnabled = true,
+                        screenSharing = true,
+                        sentAt = 6_000L,
+                    ),
+            )
+            runCurrent()
+            assertTrue(coordinator.sessionState.value.isRemoteScreenSharing)
+            assertTrue(coordinator.sessionState.value.isRemoteVideoEnabled)
+        }
+
     private suspend fun kotlinx.coroutines.test.TestScope.connectOutgoingCall(
         coordinator: CallCoordinator,
         bridge: FakeCallTransportBridge,
@@ -1148,8 +1223,24 @@ class CallCoordinatorTest {
             lastCameraSuspended = suspended
         }
 
+        var startScreenShareCount = 0
+        var stopScreenShareCount = 0
+
         override fun switchCamera() {
             switchCameraCount++
+        }
+
+        override suspend fun startScreenShare(permissionResultData: Any?): Result<Unit> {
+            startScreenShareCount++
+            return Result.success(Unit)
+        }
+
+        override fun stopScreenShare() {
+            stopScreenShareCount++
+        }
+
+        fun simulateLocalScreenShareEnded() {
+            listener?.onLocalScreenShareStateChanged(false)
         }
 
         override fun selectAudioRoute(route: CallAudioRoute) = Unit

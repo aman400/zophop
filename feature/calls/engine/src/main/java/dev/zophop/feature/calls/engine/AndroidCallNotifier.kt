@@ -43,12 +43,20 @@ class AndroidCallNotifier
             } else {
                 CallNotificationHelper.stopOutgoingRingback()
             }
+            val baseStatus = CallNotificationHelper.statusLabelForState(state)
+            val statusText =
+                if (state.isLocalScreenSharing && state.phase == CallPhase.ACTIVE) {
+                    "Sharing screen • $baseStatus"
+                } else {
+                    baseStatus
+                }
             CallForegroundService.startOrUpdate(
                 context = appContext,
                 peerName = state.peerName,
-                statusText = CallNotificationHelper.statusLabelForState(state),
+                statusText = statusText,
                 isMuted = state.isMuted,
                 isVideo = state.isVideoCall,
+                isScreenSharing = state.isLocalScreenSharing,
                 peerId = state.peerId,
                 avatarUri = state.avatarUri,
             )

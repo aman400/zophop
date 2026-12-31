@@ -67,26 +67,18 @@ import dev.zophop.core.ui.components.IconSelectorBadge
 import dev.zophop.core.ui.components.InfoTooltipField
 import dev.zophop.core.ui.components.ZopHopSpriteBackdrop
 import dev.zophop.data.PreconditionEntity
-import dev.zophop.data.toDomain
 import dev.zophop.domain.engine.NodeExecutionStep
 import dev.zophop.domain.engine.NodeStepState
 import dev.zophop.domain.engine.PreconditionResult
 import dev.zophop.domain.engine.markStepsAsCancelled
 import dev.zophop.domain.engine.plugin.ExternalPluginRegistry
-import dev.zophop.domain.model.AppJson
 import dev.zophop.domain.model.Credential
-import dev.zophop.domain.model.NodeType
-import dev.zophop.domain.model.Precondition
 import dev.zophop.domain.model.PreconditionType
 import dev.zophop.domain.model.Workflow
 import dev.zophop.domain.model.WorkflowConnection
-import dev.zophop.domain.model.WorkflowGraph
 import dev.zophop.domain.model.WorkflowNode
-import dev.zophop.domain.model.parseJsonObjectSafe
 import dev.zophop.ui.workflows.NodeConfigBottomSheet
 import dev.zophop.ui.workflows.WorkflowUiHelper
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import java.util.UUID
 
 /**
@@ -530,23 +522,14 @@ private fun computeMovedNodes(
     chainNodes: List<WorkflowNode>,
     index: Int,
     delta: Int,
-): Pair<List<WorkflowNode>, List<WorkflowConnection>>? {
-    val target = index + delta
-    if (target < 0 || target >= chainNodes.size) return null
-    return reorderChainNodesList(chainNodes, index, target)
-}
+): Pair<List<WorkflowNode>, List<WorkflowConnection>>? =
+    dev.zophop.core.ui.preconditions.computeMovedChainNodes(chainNodes, index, delta)
 
 private fun computeNodesAfterDeletion(
     chainNodes: List<WorkflowNode>,
     nodeToDelete: WorkflowNode,
-): Pair<List<WorkflowNode>, List<WorkflowConnection>> {
-    val newNodes = chainNodes.filterNot { it.id == nodeToDelete.id }
-    val newConns = mutableListOf<WorkflowConnection>()
-    for (i in 0 until newNodes.size - 1) {
-        newConns.add(WorkflowConnection(fromNodeId = newNodes[i].id, toNodeId = newNodes[i + 1].id))
-    }
-    return newNodes to newConns
-}
+): Pair<List<WorkflowNode>, List<WorkflowConnection>> =
+    dev.zophop.core.ui.preconditions.computeChainNodesAfterDeletion(chainNodes, nodeToDelete.id)
 
 @Suppress("LongParameterList")
 @Composable
@@ -659,125 +642,6 @@ private fun PreconditionEditorDialogHost(
                 onDismissRequest = onDismissDeleteStep,
                 onConfirmDelete = { onConfirmDeleteStep(nodeToDelete) },
             )
-        }
-    }
-}
-
-private fun convertLegacyToNodesAndConns(
-    precondition: PreconditionEntity?,
-): Pair<List<WorkflowNode>, List<WorkflowConnection>> {
-    if (precondition == null) return emptyList<WorkflowNode>() to emptyList<WorkflowConnection>()
-    val domain = precondition.toDomain()
-    if (domain is Precondition.ChainCheck && domain.nodes.isNotEmpty()) {
-        return domain.nodes to domain.connections
-    }
-    return when (precondition.type) {
-        PreconditionType.VPN_CHECK.name -> {
-            val id = UUID.randomUUID().toString()
-            listOf(
-                WorkflowNode(
-                    id = id,
-                    name = "VPN Check",
-                    type = NodeType.VPN_CHECK,
-                    isEnabled = true,
-                    configJson = WorkflowUiHelper.getDefaultConfigForType(NodeType.VPN_CHECK),
-                ),
-            ) to emptyList()
-        }
-        PreconditionType.GPS_CHECK.name -> {
-            val id = UUID.randomUUID().toString()
-            listOf(
-                WorkflowNode(
-                    id = id,
-                    name = "GPS Location Check",
-                    type = NodeType.GPS_CHECK,
-                    isEnabled = true,
-                    configJson = WorkflowUiHelper.getDefaultConfigForType(NodeType.GPS_CHECK),
-                ),
-            ) to emptyList()
-        }
-        PreconditionType.BATTERY_CHECK.name -> {
-            val id = UUID.randomUUID().toString()
-            listOf(
-                WorkflowNode(
-                    id = id,
-                    name = "Battery Level Check",
-                    type = NodeType.BATTERY_CHECK,
-                    isEnabled = true,
-                    configJson =
-                        buildJsonObject {
-                            val defaults = parseJsonObjectSafe(WorkflowUiHelper.getDefaultConfigForType(NodeType.BATTERY_CHECK))
-                            for ((k, v) in defaults) put(k, v)
-                            if (precondition.minBatteryPercent > 0) {
-                                put("minBatteryPercent", precondition.minBatteryPercent.toString())
-                            }
-                            put("requireCharging", precondition.requireCharging.toString())
-                        }.toString(),
-                ),
-            ) to emptyList()
-        }
-        PreconditionType.SIM_CHECK.name -> {
-            val id = UUID.randomUUID().toString()
-            listOf(
-                WorkflowNode(
-                    id = id,
-                    name = "SIM Card Check",
-                    type = NodeType.SIM_CHECK,
-                    isEnabled = true,
-                    configJson =
-                        buildJsonObject {
-                            val defaults = parseJsonObjectSafe(WorkflowUiHelper.getDefaultConfigForType(NodeType.SIM_CHECK))
-                            for ((k, v) in defaults) put(k, v)
-                            if (precondition.requiredCarrier.isNotBlank()) {
-                                put("requiredCarrier", precondition.requiredCarrier)
-                            }
-                        }.toString(),
-                ),
-            ) to emptyList()
-        }
-        PreconditionType.HEALTH_CHECK.name -> {
-            val httpId = UUID.randomUUID().toString()
-            val condId = UUID.randomUUID().toString()
-            val httpNode =
-                WorkflowNode(
-                    id = httpId,
-                    name = "HTTP Health Probe",
-                    type = NodeType.HTTP_ACTION,
-                    isEnabled = true,
-                    configJson =
-                        buildJsonObject {
-                            put("url", precondition.targetUrl.ifBlank { "https://example.com/health" })
-                            put("method", precondition.method.ifBlank { "GET" })
-                            put("headers", precondition.headers)
-                            if (precondition.credentialId.isNotBlank()) put("credentialId", precondition.credentialId)
-                        }.toString(),
-                )
-            val condNode =
-                WorkflowNode(
-                    id = condId,
-                    name = "Expected Status Check",
-                    type = NodeType.CONDITION,
-                    isEnabled = true,
-                    configJson =
-                        buildJsonObject {
-                            put("variable", "http_status")
-                            put("operator", "EQUALS")
-                            put("value", precondition.expectedStatus.toString())
-                        }.toString(),
-                )
-            listOf(httpNode, condNode) to listOf(WorkflowConnection(fromNodeId = httpId, toNodeId = condId))
-        }
-        else -> {
-            val id = UUID.randomUUID().toString()
-            listOf(
-                WorkflowNode(
-                    id = id,
-                    name = "Internet & Network Check",
-                    type = NodeType.INTERNET_CHECK,
-                    isEnabled = true,
-                    configJson = WorkflowUiHelper.getDefaultConfigForType(NodeType.INTERNET_CHECK),
-                ),
-            ) to emptyList()
         }
     }
 }
@@ -1105,7 +969,7 @@ private fun PreconditionDeleteStepDialog(
 private fun buildPipelineJson(
     chainNodes: List<WorkflowNode>,
     chainConnections: List<WorkflowConnection>,
-): String = AppJson.encodeToString(WorkflowGraph(nodes = chainNodes, connections = chainConnections))
+): String = dev.zophop.core.ui.preconditions.buildPreconditionPipelineJson(chainNodes, chainConnections)
 
 private fun hasPreconditionChanges(
     precondition: PreconditionEntity?,
@@ -1119,28 +983,20 @@ private fun hasPreconditionChanges(
     retryStrategy: String,
     queueTimeoutMinutes: String,
     chainNodesCount: Int,
-): Boolean {
-    if (precondition == null) {
-        return name.isNotBlank() ||
-            icon.isNotBlank() ||
-            !isEnabled ||
-            onFailureAction != "FAIL_IMMEDIATELY" ||
-            maxRetries != "3" ||
-            retryIntervalSeconds != "30" ||
-            retryStrategy != "FIXED" ||
-            queueTimeoutMinutes != "10" ||
-            chainNodesCount > 0
-    }
-    return name != precondition.name ||
-        icon != precondition.icon ||
-        isEnabled != precondition.isEnabled ||
-        onFailureAction != precondition.onFailureAction ||
-        maxRetries != precondition.maxRetries.toString() ||
-        retryIntervalSeconds != precondition.retryIntervalSeconds.toString() ||
-        retryStrategy != precondition.retryStrategy ||
-        queueTimeoutMinutes != precondition.queueTimeoutMinutes.toString() ||
-        pipelineJson != precondition.pipelineJson
-}
+): Boolean =
+    dev.zophop.core.ui.preconditions.hasPreconditionChanges(
+        precondition = precondition,
+        name = name,
+        icon = icon,
+        isEnabled = isEnabled,
+        pipelineJson = pipelineJson,
+        onFailureAction = onFailureAction,
+        maxRetries = maxRetries,
+        retryIntervalSeconds = retryIntervalSeconds,
+        retryStrategy = retryStrategy,
+        queueTimeoutMinutes = queueTimeoutMinutes,
+        chainNodesCount = chainNodesCount,
+    )
 
 @Composable
 private fun PreconditionEditorBody(
@@ -1400,19 +1256,8 @@ private fun reorderChainNodesList(
     chainNodes: List<WorkflowNode>,
     fromIndex: Int,
     toIndex: Int,
-): Pair<List<WorkflowNode>, List<WorkflowConnection>> {
-    if (fromIndex !in chainNodes.indices || toIndex !in chainNodes.indices) {
-        return chainNodes to emptyList()
-    }
-    val list = chainNodes.toMutableList()
-    val item = list.removeAt(fromIndex)
-    list.add(toIndex, item)
-    val newConns =
-        (0 until list.size - 1).map { i ->
-            WorkflowConnection(fromNodeId = list[i].id, toNodeId = list[i + 1].id)
-        }
-    return list to newConns
-}
+): Pair<List<WorkflowNode>, List<WorkflowConnection>> =
+    dev.zophop.core.ui.preconditions.reorderChainNodesList(chainNodes, fromIndex, toIndex)
 
 @Composable
 private fun AddChainNodeDialogWrapper(

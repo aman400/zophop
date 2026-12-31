@@ -212,7 +212,7 @@ class P2pUiAndBitmapTest {
                 true
             }.getOrDefault(false)
         }
-        composeTestRule.onNodeWithText("20%").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("20%").assertIsDisplayed()
         composeTestRule.onNodeWithText("rtt min/avg/max = 20/20/20 ms").performScrollTo().assertIsDisplayed()
     }
 

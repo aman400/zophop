@@ -617,8 +617,10 @@ adb logcat -s ExternalPluginRegistry:W ExternalPluginExecutor:W</pre>
                     <tr><td><code>:desktopApp</code></td><td>Compose Multiplatform desktop app for macOS, Windows, and Linux.</td></tr>
                     <tr><td><code>:core:data-kmp</code> / <code>:core:data</code></td><td>Room database, settings, encrypted chat media store, and Vault storage.</td></tr>
                     <tr><td><code>:core:engine</code> / <code>:core:plugin-api</code></td><td>Workflow graph engine, precondition evaluator, AIDL plugin contracts, and security helpers.</td></tr>
+                    <tr><td><code>:core:ui-kmp</code> / <code>:core:ui</code></td><td>Shared KMP UI contracts &amp; components (chat composer, bubble widgets, credential/workflow/precondition contracts) and Material 3 theme engine.</td></tr>
                     <tr><td><code>:feature:calls:*</code></td><td>Shared KMP call coordinator, WebRTC audio/video engine, Telecom integration, and call UI.</td></tr>
-                    <tr><td><code>:feature:chat:*</code></td><td>Unified inbox, rich bubbles, inline composer, chunked file transfer, and viewers.</td></tr>
+                    <tr><td><code>:feature:chat:*</code></td><td>Unified inbox, modular rich bubbles, unified composer (Markdown live preview, Emoji/Stickers, voice), chunked file transfer, and viewers.</td></tr>
+                    <tr><td><code>:feature:credentials</code>, <code>:feature:workflows</code>, <code>:feature:preconditions</code></td><td>Modular Vault credentials, visual pipeline builder, and chained precondition guard UIs.</td></tr>
                     <tr><td><code>:plugins:*</code> &amp; <code>:external:*</code></td><td>Built-in nodes (SMS, P2P, ntfy, Gotify, GPS, Call) and standalone Telegram/SMTP plugin APKs.</td></tr>
                   </tbody>
                 </table>

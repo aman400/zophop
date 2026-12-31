@@ -114,6 +114,9 @@ class ZopHopApplication :
             onDismissRinging = { callId -> callCoordinator.dismissIncomingCallSilently(callId) },
         )
         ChatMutationNotifier.listener = companionHubManager.chatMutationListener
+        dev.zophop.domain.engine.executors.CompanionNotificationDispatcher.handler = { request ->
+            companionHubManager.sendCompanionNotification(request)
+        }
         p2pServiceManager.setCompanionProfileSyncHooks(
             onPeerProfileUpdated = { peerId ->
                 companionHubManager.broadcastPeerProfile(peerId)

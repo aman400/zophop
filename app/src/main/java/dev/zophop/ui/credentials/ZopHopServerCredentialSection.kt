@@ -1,7 +1,6 @@
 package dev.zophop.ui.credentials
 
 import android.content.Context
-import android.content.SharedPreferences
 import android.util.Base64
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -36,6 +35,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.Info
@@ -82,9 +82,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dev.zophop.data.DatabaseEncryption
 import dev.zophop.domain.model.AppJson
-import dev.zophop.domain.model.Credential
+import dev.zophop.domain.model.CredentialType
 import dev.zophop.feature.backup.BackupEnvelopeCrypto
 import dev.zophop.feature.backup.BackupKeyEnvelope
 import dev.zophop.feature.backup.CloudBackupClient
@@ -93,13 +92,6 @@ import dev.zophop.worker.backup.CloudBackupPrefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-private enum class BackupSetupStep {
-    CONNECT,
-    SETUP_MODE,
-    UNLOCK_EXISTING,
-    CONNECTED,
-}
 
 /**
  * 2-step User Token & hybrid backup encryption setup rendered inside Vault
@@ -152,6 +144,7 @@ fun ZopHopServerCredentialSection(
     var isErrorStatus by remember { mutableStateOf(false) }
     var isBusy by remember { mutableStateOf(false) }
     var showResetKeyConfirm by remember { mutableStateOf(false) }
+    var showHealthcheckTerminal by remember { mutableStateOf(false) }
     var infoDialogContent by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     fun setStatus(message: String, error: Boolean = false) {
@@ -214,9 +207,9 @@ fun ZopHopServerCredentialSection(
                         step = BackupSetupStep.SETUP_MODE
                         setStatus("Connected! Choose how to protect your backups.")
                     }
-                    existingEnv.keyMode == CloudEnvelopeResponse.KEY_MODE_SERVER_MANAGED &&
-                        existingEnv.serverBrkBase64.isNotBlank() -> {
-                        val brk = withContext(Dispatchers.Default) { Base64.decode(existingEnv.serverBrkBase64, Base64.DEFAULT) }
+                    isServerManagedEnvelope(existingEnv) -> {
+                        val env = requireNotNull(existingEnv)
+                        val brk = withContext(Dispatchers.Default) { Base64.decode(env.serverBrkBase64, Base64.DEFAULT) }
                         try {
                             saveAndEnterConnected(
                                 brk = brk,
@@ -439,16 +432,36 @@ fun ZopHopServerCredentialSection(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
-                ZopHopDashboardButton(
-                    serverUrl = serverUrl,
-                    onOpenDashboard = {
-                        val dashUrl = "${serverUrl.trimEnd('/')}/account"
-                        runCatching { uriHandler.openUri(dashUrl) }
-                            .onFailure { setStatus("Could not open browser: ${it.message}", error = true) }
-                    },
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ZopHopHealthcheckButton(
+                        serverUrl = serverUrl,
+                        onCheckHealth = { showHealthcheckTerminal = true },
+                        modifier = Modifier.weight(1f),
+                    )
+                    ZopHopDashboardButton(
+                        serverUrl = serverUrl,
+                        onOpenDashboard = {
+                            val dashUrl = "${serverUrl.trimEnd('/')}/account"
+                            runCatching { uriHandler.openUri(dashUrl) }
+                                .onFailure { setStatus("Could not open browser: ${it.message}", error = true) }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
+    }
+
+    if (showHealthcheckTerminal) {
+        ZopHopHealthcheckSheet(
+            credentialDataMap = credentialDataMap,
+            serverToken = serverToken,
+            onCompleted = { report -> setStatus(report.summary, error = !report.ok) },
+            onDismiss = { showHealthcheckTerminal = false },
+        )
     }
 
     ZopHopCredentialDialogs(
@@ -466,14 +479,51 @@ fun ZopHopServerCredentialSection(
 }
 
 @Composable
+private fun ZopHopHealthcheckSheet(
+    credentialDataMap: Map<String, String>,
+    serverToken: String,
+    onCompleted: (dev.zophop.domain.engine.CredentialHealthcheckReport) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val resolvedDataMap =
+        remember(credentialDataMap, serverToken) {
+            if (serverToken.isNotBlank()) credentialDataMap + ("token" to serverToken) else credentialDataMap
+        }
+    CredentialHealthcheckTerminalSheet(
+        credentialType = CredentialType.BLOB_AUTH,
+        credentialDataMap = resolvedDataMap,
+        onCompleted = onCompleted,
+        onDismiss = onDismiss,
+    )
+}
+
+@Composable
+private fun ZopHopHealthcheckButton(
+    serverUrl: String,
+    onCheckHealth: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    OutlinedButton(
+        enabled = serverUrl.isNotBlank(),
+        onClick = onCheckHealth,
+        modifier = modifier,
+    ) {
+        Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(modifier = Modifier.width(6.dp))
+        Text("Check Health", maxLines = 1)
+    }
+}
+
+@Composable
 private fun ZopHopDashboardButton(
     serverUrl: String,
     onOpenDashboard: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     OutlinedButton(
         enabled = serverUrl.isNotBlank(),
         onClick = onOpenDashboard,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier,
     ) {
         Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
         Spacer(modifier = Modifier.width(6.dp))
@@ -630,97 +680,6 @@ private fun ZopHopBackupStepBody(
                     onResetKey = onResetKey,
                 )
         }
-    }
-}
-
-private fun defaultSetupModeForServer(serverManagedKeysEnabled: Boolean): String =
-    if (serverManagedKeysEnabled) {
-        CloudEnvelopeResponse.KEY_MODE_SERVER_MANAGED
-    } else {
-        CloudEnvelopeResponse.KEY_MODE_PASSPHRASE
-    }
-
-private fun decryptRawToken(rawToken: String): String =
-    if (rawToken.isNotBlank()) DatabaseEncryption.decrypt(rawToken) else ""
-
-private fun doesSavedSessionMatchCredential(
-    prefs: SharedPreferences,
-    credentialId: String?,
-    serverUrl: String,
-): Boolean {
-    val savedSessionExists =
-        prefs.getString(CloudBackupPrefs.KEY_SESSION_TOKEN_ENC, "").orEmpty().isNotBlank() &&
-            prefs.getString(CloudBackupPrefs.KEY_CACHED_BRK_ENC, "").orEmpty().isNotBlank()
-    if (!savedSessionExists) return false
-    val savedCredId = prefs.getString(CloudBackupPrefs.KEY_SELECTED_CREDENTIAL_ID, "").orEmpty()
-    val savedUrl = prefs.getString(CloudBackupPrefs.KEY_SERVER_URL, "").orEmpty().trim().trimEnd('/')
-    return (!credentialId.isNullOrBlank() && savedCredId == credentialId) ||
-        (credentialId.isNullOrBlank() && serverUrl.isNotBlank() && savedUrl.equals(serverUrl.trimEnd('/'), ignoreCase = true))
-}
-
-private fun isBackupSecretReady(
-    useRecoveryKey: Boolean,
-    generatedRecoveryKey: String,
-    recoveryKeySavedAck: Boolean,
-    passphraseInput: String,
-    passphraseConfirm: String,
-): Boolean =
-    if (useRecoveryKey) {
-        generatedRecoveryKey.isNotBlank() && recoveryKeySavedAck
-    } else {
-        passphraseInput.length >= 6 && passphraseInput == passphraseConfirm
-    }
-
-private suspend fun decodeCachedBrk(prefs: SharedPreferences): ByteArray =
-    withContext(Dispatchers.Default) {
-        val cachedB64 = DatabaseEncryption.decrypt(prefs.getString(CloudBackupPrefs.KEY_CACHED_BRK_ENC, "").orEmpty())
-        Base64.decode(cachedB64, Base64.NO_WRAP)
-    }
-
-private suspend fun putServerManagedEnvelope(
-    client: CloudBackupClient,
-    serverUrl: String,
-    serverToken: String,
-    version: Int,
-    brk: ByteArray,
-): CloudEnvelopeResponse =
-    withContext(Dispatchers.IO) {
-        val emptyEnvJson = AppJson.encodeToString(BackupKeyEnvelope.serializer(), BackupKeyEnvelope(version = 1))
-        client.putEnvelope(
-            serverUrl = serverUrl,
-            sessionToken = serverToken,
-            version = version,
-            envelopeJson = emptyEnvJson,
-            keyMode = CloudEnvelopeResponse.KEY_MODE_SERVER_MANAGED,
-            serverBrkBase64 = Base64.encodeToString(brk, Base64.NO_WRAP),
-        )
-    }
-
-private suspend fun putPassphraseEnvelope(
-    client: CloudBackupClient,
-    serverUrl: String,
-    serverToken: String,
-    version: Int,
-    brk: ByteArray,
-    secret: String,
-): CloudEnvelopeResponse {
-    val envJson =
-        withContext(Dispatchers.Default) {
-            val env =
-                BackupKeyEnvelope(
-                    version = 1,
-                    slots = listOf(BackupEnvelopeCrypto.wrapKeySlotWithPassphrase(brk, secret)),
-                )
-            AppJson.encodeToString(BackupKeyEnvelope.serializer(), env)
-        }
-    return withContext(Dispatchers.IO) {
-        client.putEnvelope(
-            serverUrl = serverUrl,
-            sessionToken = serverToken,
-            version = version,
-            envelopeJson = envJson,
-            keyMode = CloudEnvelopeResponse.KEY_MODE_PASSPHRASE,
-        )
     }
 }
 
@@ -1473,22 +1432,6 @@ private fun KeyModeOptionCard(
     }
 }
 
-private fun evaluatePassphraseStrength(passphrase: String): Triple<String, Float, Color> {
-    val len = passphrase.length
-    var score = 0
-    if (len >= 6) score++
-    if (len >= 10) score++
-    if (passphrase.any { it.isUpperCase() } && passphrase.any { it.isLowerCase() }) score++
-    if (passphrase.any { it.isDigit() }) score++
-    if (passphrase.any { !it.isLetterOrDigit() }) score++
-    return when {
-        len < 6 -> Triple("Too short (min 6 characters)", 0.2f, Color(0xFFDC2626))
-        score <= 2 -> Triple("Weak", 0.4f, Color(0xFFF59E0B))
-        score <= 3 -> Triple("Good", 0.72f, Color(0xFF0284C7))
-        else -> Triple("Strong", 1f, Color(0xFF16A34A))
-    }
-}
-
 @Composable
 private fun PassphraseEditorBlock(
     useRecoveryKey: Boolean,
@@ -1657,90 +1600,5 @@ private fun PassphraseEditorBlock(
                 )
             }
         }
-    }
-}
-
-internal fun saveCloudCredentials(
-    prefs: SharedPreferences,
-    serverUrl: String,
-    serverToken: String,
-    handle: String,
-    sessionToken: String,
-    brk: ByteArray,
-    credentialId: String? = null,
-    keyMode: String = CloudEnvelopeResponse.KEY_MODE_PASSPHRASE,
-    envelopeVersion: Int = 0,
-) {
-    val brkB64 = Base64.encodeToString(brk, Base64.NO_WRAP)
-    val editor =
-        prefs.edit()
-            .putString(CloudBackupPrefs.KEY_SERVER_URL, serverUrl.trim())
-            .putString(CloudBackupPrefs.KEY_SERVER_TOKEN_ENC, DatabaseEncryption.encrypt(serverToken))
-            .putString(CloudBackupPrefs.KEY_HANDLE, handle.trim())
-            .putString(CloudBackupPrefs.KEY_SESSION_TOKEN_ENC, DatabaseEncryption.encrypt(sessionToken))
-            .putString(CloudBackupPrefs.KEY_CACHED_BRK_ENC, DatabaseEncryption.encrypt(brkB64))
-            .putString(CloudBackupPrefs.KEY_MODE, keyMode)
-            .putInt(CloudBackupPrefs.KEY_ENVELOPE_VERSION, envelopeVersion)
-    if (!credentialId.isNullOrBlank()) {
-        editor.putString(CloudBackupPrefs.KEY_SELECTED_CREDENTIAL_ID, credentialId)
-    }
-    editor.apply()
-}
-
-internal fun unwrapBrk(
-    envelope: BackupKeyEnvelope,
-    recoveryPassphrase: String,
-): ByteArray {
-    if (recoveryPassphrase.isNotBlank()) {
-        val recSlot =
-            envelope.slots.firstOrNull { it.slotType == BackupEnvelopeCrypto.SLOT_TYPE_RECOVERY }
-                ?: throw SecurityException("No recovery slot found")
-        return BackupEnvelopeCrypto.unwrapKeySlotWithPassphrase(recSlot, recoveryPassphrase)
-    }
-    throw SecurityException("Enter your Backup Passphrase or Recovery Key to unlock your existing backup")
-}
-
-internal fun resolveBackupServerUrl(cred: Credential): String {
-    val raw =
-        listOf("serverUrl", "relayUrl", "url", "baseUrl", "endpoint")
-            .firstNotNullOfOrNull { key -> cred.dataMap[key]?.trim()?.takeIf { it.isNotBlank() } }
-            .orEmpty()
-    if (raw.isBlank()) return ""
-    return if (raw.startsWith("ws://", ignoreCase = true) || raw.startsWith("wss://", ignoreCase = true)) {
-        deriveHttpsBase(raw)
-    } else {
-        raw.trimEnd('/')
-    }
-}
-
-internal fun resolveBackupServerToken(cred: Credential): String {
-    val raw =
-        listOf("token", "authToken", "bearerToken", "secret", "password", "headerValue")
-            .firstNotNullOfOrNull { key -> cred.dataMap[key]?.trim()?.takeIf { it.isNotBlank() } }
-            .orEmpty()
-    return if (raw.isNotBlank()) DatabaseEncryption.decrypt(raw) else ""
-}
-
-private fun deriveHttpsBase(rawUrl: String): String {
-    val trimmed = rawUrl.trim()
-    return if (trimmed.isBlank()) {
-        ""
-    } else {
-        runCatching {
-            val uri = java.net.URI.create(trimmed)
-            val scheme =
-                when (uri.scheme?.lowercase(java.util.Locale.ROOT)) {
-                    "wss", "https" -> "https"
-                    "ws", "http" -> "http"
-                    else -> null
-                }
-            val host = uri.host?.takeIf { it.isNotBlank() }
-            if (scheme != null && host != null) {
-                val portPart = if (uri.port > 0) ":${uri.port}" else ""
-                "$scheme://$host$portPart"
-            } else {
-                ""
-            }
-        }.getOrDefault("")
     }
 }

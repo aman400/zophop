@@ -66,8 +66,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.zophop.data.PreconditionEntity
-import dev.zophop.data.getStepCount
-import dev.zophop.data.hasNodeType
 import dev.zophop.data.toDomain
 import dev.zophop.domain.engine.PreconditionResult
 import dev.zophop.domain.model.PreconditionFailurePolicy
@@ -343,16 +341,19 @@ internal fun PreconditionsCrudSection(
 private fun matchesDesktopPreconditionFilter(
     prec: PreconditionEntity,
     filter: DesktopPreconditionFilter,
-): Boolean =
-    when (filter) {
-        DesktopPreconditionFilter.ALL -> true
-        DesktopPreconditionFilter.ACTIVE -> prec.isEnabled
-        DesktopPreconditionFilter.PAUSED -> !prec.isEnabled
-        DesktopPreconditionFilter.NETWORK_VPN -> prec.hasNodeType("INTERNET_CHECK", "VPN_CHECK")
-        DesktopPreconditionFilter.HEALTHCHECK -> prec.hasNodeType("HTTP_ACTION", "HEALTH_CHECK")
-        DesktopPreconditionFilter.HARDWARE -> prec.hasNodeType("SIM_CHECK", "GPS_CHECK", "BATTERY_CHECK", "BLUETOOTH_CHECK")
-        DesktopPreconditionFilter.CHAINED -> prec.getStepCount() > 1 || prec.type == PreconditionType.CHAINED_CHECK.name
-    }
+): Boolean {
+    val category =
+        when (filter) {
+            DesktopPreconditionFilter.ALL -> dev.zophop.core.ui.preconditions.PreconditionFilterCategory.ALL
+            DesktopPreconditionFilter.ACTIVE -> dev.zophop.core.ui.preconditions.PreconditionFilterCategory.ACTIVE
+            DesktopPreconditionFilter.PAUSED -> dev.zophop.core.ui.preconditions.PreconditionFilterCategory.PAUSED
+            DesktopPreconditionFilter.NETWORK_VPN -> dev.zophop.core.ui.preconditions.PreconditionFilterCategory.NETWORK_VPN
+            DesktopPreconditionFilter.HEALTHCHECK -> dev.zophop.core.ui.preconditions.PreconditionFilterCategory.HEALTHCHECK
+            DesktopPreconditionFilter.HARDWARE -> dev.zophop.core.ui.preconditions.PreconditionFilterCategory.HARDWARE
+            DesktopPreconditionFilter.CHAINED -> dev.zophop.core.ui.preconditions.PreconditionFilterCategory.CHAINED
+        }
+    return dev.zophop.core.ui.preconditions.matchesPreconditionFilter(prec, category)
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

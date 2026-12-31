@@ -64,7 +64,6 @@ import dev.zophop.feature.location.ui.LiveLocationPeerSettingItem
 import dev.zophop.feature.location.ui.LiveLocationSettingsCard
 import dev.zophop.ui.chats.MyProfileSettingsCard
 import dev.zophop.ui.chats.MyProfileSheet
-import dev.zophop.ui.p2p.P2pCallTraversalSettingsCard
 import dev.zophop.ui.p2p.P2pListenerSettingsCard
 import dev.zophop.ui.p2p.P2pPairingBottomSheet
 import dev.zophop.ui.p2p.P2pWssRelaySettingsCard
@@ -78,7 +77,7 @@ fun ChatSettingsScreen(
     onBack: () -> Unit,
     chatsViewModel: ChatsViewModel? = null,
 ) {
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.chatSettingsUiState.collectAsState()
     val p2pServerStatus by viewModel.p2pServerStatus.collectAsState()
     val preconditionsState by viewModel.preconditions.collectAsState()
     val emptyPeerPolicies = remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap<String, dev.zophop.data.PeerLocationSharePolicy>()) }
@@ -105,8 +104,41 @@ fun ChatSettingsScreen(
     var showMyProfileSheet by remember { mutableStateOf(false) }
     val localIdentity by (chatsViewModel?.localIdentity ?: emptyIdentity).collectAsState()
 
+    val blobCredentials =
+        remember(credentials) {
+            credentials.filter {
+                it.type == CredentialType.BLOB_AUTH &&
+                    !it.dataMap["serverUrl"].isNullOrBlank()
+            }
+        }
+    val hasBlobServerConfigured = blobCredentials.isNotEmpty()
+    val immichCredentials =
+        remember(credentials) {
+            credentials.filter {
+                it.type.equals(CredentialType.IMMICH_AUTH, ignoreCase = true) &&
+                    !it.dataMap["serverUrl"].isNullOrBlank()
+            }
+        }
+    val liveLocationPeerItems =
+        remember(connectedDevices, peerPolicies) {
+            connectedDevices.map { dev ->
+                val policy = peerPolicies[dev.peer.peerId]
+                LiveLocationPeerSettingItem(
+                    peerId = dev.peer.peerId,
+                    displayName = dev.displayName,
+                    isAlwaysOnEnabled = policy?.mode == LiveLocationMode.ALWAYS,
+                    isApproximate = policy?.isApproximate ?: false,
+                    activeTimedExpiresAtMs =
+                        if (policy?.mode == LiveLocationMode.TIMED) policy.expiresAtMs else 0L,
+                )
+            }
+        }
+
     LaunchedEffect(chatsViewModel) {
         chatsViewModel?.ensureLocalIdentity()
+    }
+    LaunchedEffect(hasBlobServerConfigured, uiState.p2pBlobCredentialId) {
+        viewModel.refreshBlobServerCapability()
     }
 
     val listState = rememberLazyListState()
@@ -138,7 +170,7 @@ fun ChatSettingsScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             if (chatsViewModel != null) {
-                item(key = "chat_settings_my_profile") {
+                item(key = "chat_settings_my_profile", contentType = "profile_card") {
                     MyProfileSettingsCard(
                         localIdentity = localIdentity,
                         isSharingLiveLocation = isSharingLiveLocation,
@@ -147,28 +179,28 @@ fun ChatSettingsScreen(
                 }
             }
 
-            item(key = "chat_settings_smart_actions") {
+            item(key = "chat_settings_smart_actions", contentType = "toggle_card") {
                 SmartChatActionsCard(
                     checked = uiState.enableSmartChatActions,
                     onCheckedChange = { viewModel.toggleSmartChatActions(it) },
                 )
             }
 
-            item(key = "chat_settings_sounds") {
+            item(key = "chat_settings_sounds", contentType = "toggle_card") {
                 InChatSoundsCard(
                     checked = uiState.enableInChatSounds,
                     onCheckedChange = { viewModel.toggleInChatSounds(it) },
                 )
             }
 
-            item(key = "chat_settings_enter_to_send") {
+            item(key = "chat_settings_enter_to_send", contentType = "toggle_card") {
                 EnterToSendCard(
                     checked = uiState.enterToSend,
                     onCheckedChange = { viewModel.toggleEnterToSend(it) },
                 )
             }
 
-            item(key = "chat_settings_p2p_listener") {
+            item(key = "chat_settings_p2p_listener", contentType = "p2p_listener_card") {
                 P2pListenerSettingsCard(
                     p2pEnabled = uiState.p2pServerEnabled,
                     listenPort = uiState.p2pListenPort,
@@ -206,7 +238,7 @@ fun ChatSettingsScreen(
                 )
             }
 
-            item(key = "chat_settings_wss_relay") {
+            item(key = "chat_settings_wss_relay", contentType = "wss_relay_card") {
                 P2pWssRelaySettingsCard(
                     relayEnabled = uiState.p2pRelayEnabled,
                     relayUrl = uiState.p2pRelayUrl,
@@ -225,18 +257,7 @@ fun ChatSettingsScreen(
                 )
             }
 
-            item(key = "chat_settings_large_file_transfer") {
-                val blobCredentials =
-                    remember(credentials) {
-                        credentials.filter {
-                            it.type == CredentialType.BLOB_AUTH &&
-                                !it.dataMap["serverUrl"].isNullOrBlank()
-                        }
-                    }
-                val hasBlobServerConfigured = blobCredentials.isNotEmpty()
-                LaunchedEffect(hasBlobServerConfigured, uiState.p2pBlobCredentialId) {
-                    viewModel.refreshBlobServerCapability()
-                }
+            item(key = "chat_settings_large_file_transfer", contentType = "large_file_card") {
                 LargeFileTransferModeCard(
                     selectedMode = uiState.p2pLargeFileTransferMode,
                     blobCredentials = blobCredentials,
@@ -251,41 +272,7 @@ fun ChatSettingsScreen(
                 )
             }
 
-            item(key = "chat_settings_call_traversal") {
-                P2pCallTraversalSettingsCard(
-                    iceEnabled = uiState.p2pCallIceEnabled,
-                    stunUrls = uiState.p2pCallStunUrls,
-                    turnUrl = uiState.p2pCallTurnUrl,
-                    turnUsername = uiState.p2pCallTurnUsername,
-                    turnPassword = uiState.p2pCallTurnPassword,
-                    forceRelay = uiState.p2pCallForceRelay,
-                    wakeNodeId = uiState.p2pCallWakeNodeId,
-                    credentials = credentials,
-                    onToggleIceEnabled = { viewModel.updateP2pCallIceEnabled(it) },
-                    onApplyIceConfig = { stun, turn, user, pass, forceRelay ->
-                        viewModel.updateP2pCallIceServers(stun, turn, user, pass, forceRelay)
-                        Toast.makeText(context, "Updated voice call STUN/TURN config", Toast.LENGTH_SHORT).show()
-                    },
-                    onSelectWakeNodeId = { viewModel.updateP2pCallWakeNodeId(it) },
-                    isLockEnabled = uiState.lockCredentialsWithBiometric,
-                    selectedTurnCredentialId = uiState.p2pCallTurnCredentialId,
-                    onSelectTurnCredentialId = { viewModel.updateP2pCallTurnCredentialId(it) },
-                    videoQuality = uiState.p2pCallVideoQuality,
-                    audioQuality = uiState.p2pCallAudioQuality,
-                    onSelectVideoQuality = { viewModel.updateP2pCallQuality(videoQuality = it) },
-                    onSelectAudioQuality = { viewModel.updateP2pCallQuality(audioQuality = it) },
-                    onOpenCredentials = onOpenCredentials,
-                )
-            }
-
-            item(key = "chat_settings_immich") {
-                val immichCredentials =
-                    remember(credentials) {
-                        credentials.filter {
-                            it.type.equals(CredentialType.IMMICH_AUTH, ignoreCase = true) &&
-                                !it.dataMap["serverUrl"].isNullOrBlank()
-                        }
-                    }
+            item(key = "chat_settings_immich", contentType = "immich_card") {
                 ImmichSettingsCard(
                     immichCredentials = immichCredentials,
                     selectedCredentialId = uiState.immichCredentialId,
@@ -300,26 +287,12 @@ fun ChatSettingsScreen(
                 )
             }
 
-            item(key = "chat_settings_live_location") {
-                val peerItems =
-                    remember(connectedDevices, peerPolicies) {
-                        connectedDevices.map { dev ->
-                            val policy = peerPolicies[dev.peer.peerId]
-                            LiveLocationPeerSettingItem(
-                                peerId = dev.peer.peerId,
-                                displayName = dev.displayName,
-                                isAlwaysOnEnabled = policy?.mode == LiveLocationMode.ALWAYS,
-                                isApproximate = policy?.isApproximate ?: false,
-                                activeTimedExpiresAtMs =
-                                    if (policy?.mode == LiveLocationMode.TIMED) policy.expiresAtMs else 0L,
-                            )
-                        }
-                    }
+            item(key = "chat_settings_live_location", contentType = "live_location_card") {
                 LiveLocationSettingsCard(
                     idleMode = uiState.longTermLocationIdleMode,
                     periodicMinutes = uiState.longTermLocationPeriodicMinutes,
                     minDistanceMeters = uiState.longTermLocationMinDistanceMeters,
-                    peerItems = peerItems,
+                    peerItems = liveLocationPeerItems,
                     hasBackgroundPermissionWarning = hasLiveLocWarning,
                     onUpdateLongTermConfig = { mode, minutes, meters ->
                         viewModel.updateLongTermLocationConfig(mode, minutes, meters)

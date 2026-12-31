@@ -141,8 +141,7 @@ class RegexParserExecutor : NodeExecutor {
             )
         val matcher = pattern.matcher(boundedInput)
 
-        val namedGroupRegex = Regex("""[(][?][<]([a-zA-Z][a-zA-Z0-9_]*)[>]""")
-        val declaredGroupNames = namedGroupRegex.findAll(regexStr).map { it.groupValues[1] }.toList()
+        val declaredGroupNames = CORE_NAMED_GROUP_REGEX.findAll(regexStr).map { it.groupValues[1] }.toList()
 
         val matches = mutableListOf<MatchRecord>()
         while (matcher.find()) {
@@ -347,3 +346,5 @@ class CronTriggerExecutor : NodeExecutor {
         return NodeExecutionResult.Success(logMessage = log)
     }
 }
+
+private val CORE_NAMED_GROUP_REGEX = Regex("""[(][?][<]([a-zA-Z][a-zA-Z0-9_]*)[>]""")

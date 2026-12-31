@@ -13,6 +13,9 @@ interface CredentialRepository {
 
     suspend fun getCredentialById(id: String): Credential?
 
+    suspend fun getCredentialsByType(type: String): List<Credential> =
+        getAllCredentials().filter { it.type == type }
+
     suspend fun saveCredential(credential: Credential)
 
     suspend fun deleteCredential(id: String)
@@ -27,6 +30,9 @@ class RoomCredentialRepository(
         }
 
     override suspend fun getCredentialById(id: String): Credential? = credentialDao.getCredentialById(id)?.toDomain()
+
+    override suspend fun getCredentialsByType(type: String): List<Credential> =
+        credentialDao.getCredentialsByType(type).map { it.toDomain() }
 
     override suspend fun saveCredential(credential: Credential) {
         val updated = credential.copy(updatedAt = currentEpochMillis())

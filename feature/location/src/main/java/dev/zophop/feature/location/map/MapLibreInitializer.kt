@@ -1,8 +1,8 @@
 package dev.zophop.feature.location.map
 
 import android.content.Context
+import dev.zophop.plugin.api.SharedHttpClient
 import okhttp3.Cache
-import okhttp3.OkHttpClient
 import org.maplibre.android.MapLibre
 import org.maplibre.android.WellKnownTileServer
 import org.maplibre.android.module.http.HttpRequestUtil
@@ -35,7 +35,7 @@ object MapLibreInitializer {
             if (initialized) return
             val cacheDir = File(appContext.cacheDir, TILE_CACHE_DIR)
             val okHttpClient =
-                OkHttpClient.Builder()
+                SharedHttpClient.newBuilder()
                     .cache(Cache(cacheDir, TILE_CACHE_MAX_BYTES))
                     .connectTimeout(15, TimeUnit.SECONDS)
                     .readTimeout(20, TimeUnit.SECONDS)

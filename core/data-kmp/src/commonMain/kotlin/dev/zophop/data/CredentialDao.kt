@@ -14,6 +14,9 @@ interface CredentialDao {
     @Query("SELECT * FROM credentials WHERE id = :id")
     suspend fun getCredentialById(id: String): CredentialEntity?
 
+    @Query("SELECT * FROM credentials WHERE type = :type ORDER BY name ASC")
+    suspend fun getCredentialsByType(type: String): List<CredentialEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertOrUpdateCredential(credential: CredentialEntity)
 

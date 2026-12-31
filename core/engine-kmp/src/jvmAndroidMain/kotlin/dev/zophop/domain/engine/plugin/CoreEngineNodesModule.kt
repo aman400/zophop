@@ -42,6 +42,7 @@ object CoreEngineNodesModule : NodePluginModule {
     const val HTTP_ACTION = "HTTP_ACTION"
     const val SEND_NOTIFICATION_ACTION = "SEND_NOTIFICATION_ACTION"
     const val MESSAGE_SINK_ACTION = "MESSAGE_SINK_ACTION"
+    const val COMPANION_NOTIFICATION_ACTION = "COMPANION_NOTIFICATION_ACTION"
 
     // Condition Checks (Hardware, Network & Sensors)
     const val VPN_CHECK = "VPN_CHECK"
@@ -370,6 +371,56 @@ object CoreEngineNodesModule : NodePluginModule {
                             label = "Notification Content",
                             minLines = 2,
                             singleLine = false,
+                        ),
+                    ),
+            ),
+            // 9a-2. Send Notification to Companion Device(s)
+            NodePluginManifest(
+                typeId = COMPANION_NOTIFICATION_ACTION,
+                displayName = "Notify Companion",
+                description = "Sends a live notification to linked Desktop companion device(s)",
+                category = NodeCategory.ACTION,
+                iconResName = "ic_node_send_notification",
+                outputVariables = listOf("companion_status", "companion_target_count", "companion_targets"),
+                defaultConfigJson = """{"targetPeerId":"ALL","title":"ZopHop Alert","body":"${'$'}{body}","otpCode":"","playSound":"true"}""",
+                configSchema =
+                    listOf(
+                        ConfigFieldSpec.TextField(
+                            key = "targetPeerId",
+                            label = "Target Companion Device",
+                            placeholder = "ALL",
+                            tooltip = "Choose a linked Desktop companion or ALL to notify every linked device",
+                            singleLine = true,
+                        ),
+                        ConfigFieldSpec.CodeTemplateField(
+                            key = "title",
+                            label = "Notification Title",
+                            tooltip = "Use \${variable} placeholders",
+                            minLines = 1,
+                            singleLine = true,
+                        ),
+                        ConfigFieldSpec.CodeTemplateField(
+                            key = "body",
+                            label = "Notification Content",
+                            tooltip = "Supports \${body}, \${sender}, \${code}, etc.",
+                            minLines = 2,
+                            singleLine = false,
+                        ),
+                        ConfigFieldSpec.CodeTemplateField(
+                            key = "otpCode",
+                            label = "OTP / Code (Optional)",
+                            tooltip = "Optional pre-extracted OTP (e.g. \${code}). Desktop also auto-detects OTPs from the body.",
+                            minLines = 1,
+                            singleLine = true,
+                        ),
+                        ConfigFieldSpec.DropdownField(
+                            key = "playSound",
+                            label = "Play Chime on Desktop",
+                            options =
+                                listOf(
+                                    "true" to "Enabled",
+                                    "false" to "Silent",
+                                ),
                         ),
                     ),
             ),
@@ -717,6 +768,7 @@ object CoreEngineNodesModule : NodePluginModule {
         return when {
             typeId.contains("SEND_SMS_ACTION", ignoreCase = true) -> validateSmsAction(config)
             typeId.contains("SEND_NOTIFICATION_ACTION", ignoreCase = true) -> validateNotificationAction(config)
+            typeId.contains("COMPANION_NOTIFICATION_ACTION", ignoreCase = true) -> validateNotificationAction(config)
             typeId.contains("MESSAGE_SINK_ACTION", ignoreCase = true) -> validateMessageSinkAction(config)
             typeId.contains("HTTP_ACTION", ignoreCase = true) -> validateHttpAction(config)
             typeId.contains("REGEX_PARSER", ignoreCase = true) ||

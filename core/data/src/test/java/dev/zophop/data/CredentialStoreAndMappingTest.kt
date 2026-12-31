@@ -20,6 +20,9 @@ class CredentialStoreAndMappingTest {
 
         override suspend fun getCredentialById(id: String): CredentialEntity? = storage[id]
 
+        override suspend fun getCredentialsByType(type: String): List<CredentialEntity> =
+            storage.values.filter { it.type == type }.sortedBy { it.name }
+
         override suspend fun insertOrUpdateCredential(credential: CredentialEntity) {
             storage[credential.id] = credential
         }

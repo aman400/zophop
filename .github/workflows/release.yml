@@ -68,8 +68,6 @@ jobs:
           export KEY_PASSWORD="${INPUT_KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
           ./gradlew ktlintCheck detekt test \
             :app:assembleRelease \
-            :external:telegram:assembleRelease \
-            :external:smtp:assembleRelease \
             :core:plugin-api:assembleRelease \
             :core:model:assembleRelease \
             --build-cache --parallel --stacktrace
@@ -92,8 +90,6 @@ jobs:
               cp "app/build/outputs/apk/release/ZopHop-${abi}-v${APP_VERSION}.apk" release-assets/
             fi
           done
-          cp "external/telegram/build/outputs/apk/release/ZopHop-Telegram-Plugin-v${APP_VERSION}.apk" release-assets/
-          cp "external/smtp/build/outputs/apk/release/ZopHop-SMTP-Plugin-v${APP_VERSION}.apk" release-assets/
           cp "core/plugin-api/build/outputs/aar/zophop-plugin-api-v${APP_VERSION}.aar" release-assets/
           cp "core/model/build/outputs/aar/model.aar" "release-assets/zophop-core-model-v${APP_VERSION}.aar"
 
