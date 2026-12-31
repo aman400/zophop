@@ -8,6 +8,7 @@ import dev.zophop.data.DatabaseEncryption
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.LinkedHashMap
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -16,6 +17,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Decrypts only the blocks currently needed for playback/seeking and prefetches
  * upcoming blocks on a background thread so video playback starts immediately
  * without decrypting the entire file to disk first.
+ *
+ * Disk reads are synchronized narrowly under [ioLock] while AES-GCM decryption
+ * executes outside [ioLock], preventing background prefetch from stalling the
+ * `MediaPlayer` decoder thread on interleaved audio/video reads or seeks.
  */
 class ZMedia2MediaDataSource private constructor(
     private val file: File,
@@ -23,15 +28,21 @@ class ZMedia2MediaDataSource private constructor(
     private val totalBlocks: Int,
 ) : MediaDataSource() {
     private val lock = Any()
+    private val ioLock = Any()
     private val closed = AtomicBoolean(false)
     private val raf = RandomAccessFile(file, "r")
+    private val inFlightPrefetch = ConcurrentHashMap.newKeySet<Int>()
     private val blockCache =
         object : LinkedHashMap<Int, ByteArray>(CACHE_CAPACITY_BLOCKS, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, ByteArray>?): Boolean = size > CACHE_CAPACITY_BLOCKS
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, ByteArray>?): Boolean =
+                size > CACHE_CAPACITY_BLOCKS
         }
     private val prefetchExecutor =
         Executors.newSingleThreadExecutor { runnable ->
-            Thread(runnable, "ZMedia2Prefetch").apply { isDaemon = true }
+            Thread(runnable, "ZMedia2Prefetch").apply {
+                isDaemon = true
+                priority = Thread.NORM_PRIORITY - 1
+            }
         }
 
     @Volatile
@@ -73,17 +84,23 @@ class ZMedia2MediaDataSource private constructor(
         return if (copied > 0) copied else -1
     }
 
-    private val ioLock = Any()
-
     private fun getOrDecryptBlock(blockIdx: Int): ByteArray? {
         if (blockIdx !in 0 until totalBlocks || closed.get()) return null
         val cached = getCachedBlock(blockIdx)
-        // Perform disk I/O + AES-GCM decryption outside cache lock so prefetch doesn't stall cache hits.
-        return cached ?: synchronized(ioLock) {
-            if (closed.get()) {
+        return cached ?: run {
+            // Read encrypted slot under narrow ioLock, then decrypt AES-GCM lock-free on the calling thread.
+            val plain = readAndDecryptBlock(blockIdx)
+            if (plain == null) {
                 null
             } else {
-                getCachedBlock(blockIdx) ?: decryptAndCacheBlock(blockIdx)
+                synchronized(lock) {
+                    if (closed.get()) {
+                        null
+                    } else {
+                        blockCache[blockIdx] = plain
+                        plain
+                    }
+                }
             }
         }
     }
@@ -93,19 +110,7 @@ class ZMedia2MediaDataSource private constructor(
             if (closed.get()) null else blockCache[blockIdx]
         }
 
-    private fun decryptAndCacheBlock(blockIdx: Int): ByteArray? {
-        val plain = decryptBlockFromDisk(blockIdx) ?: return null
-        return synchronized(lock) {
-            if (closed.get()) {
-                null
-            } else {
-                blockCache[blockIdx] = plain
-                plain
-            }
-        }
-    }
-
-    private fun decryptBlockFromDisk(blockIdx: Int): ByteArray? {
+    private fun readAndDecryptBlock(blockIdx: Int): ByteArray? {
         val expectedPlain =
             DatabaseEncryption.zmedia2BlockPlainLen(
                 blockIdx,
@@ -116,39 +121,52 @@ class ZMedia2MediaDataSource private constructor(
         val fileOffset = DatabaseEncryption.zmedia2BlockOffset(blockIdx, header.blockPlainSize)
         val slotBytes = ByteArray(slotLen)
         val readOk =
-            runCatching {
-                raf.seek(fileOffset)
-                raf.readFully(slotBytes, 0, slotLen)
-                true
-            }.getOrDefault(false)
-        return if (readOk) {
-            DatabaseEncryption.decryptZMedia2Block(
-                slotBytes = slotBytes,
-                slotLen = slotLen,
-                blockIndex = blockIdx,
-                fileNonce = header.fileNonce,
-            )
-        } else {
-            null
-        }
+            synchronized(ioLock) {
+                if (closed.get()) {
+                    false
+                } else {
+                    runCatching {
+                        raf.seek(fileOffset)
+                        raf.readFully(slotBytes, 0, slotLen)
+                        true
+                    }.getOrDefault(false)
+                }
+            }
+        if (!readOk || closed.get()) return null
+        return DatabaseEncryption.decryptZMedia2Block(
+            slotBytes = slotBytes,
+            slotLen = slotLen,
+            blockIndex = blockIdx,
+            fileNonce = header.fileNonce,
+        )
     }
 
     private fun schedulePrefetch(currentBlockIdx: Int) {
         val nextStart = currentBlockIdx + 1
-        if (nextStart >= totalBlocks || closed.get()) return
-        // Reset watermark on backward seek so seeking earlier re-enables prefetch.
-        if (nextStart == lastPrefetchedBlock) return
+        if (nextStart >= totalBlocks || closed.get() || nextStart == lastPrefetchedBlock) return
         lastPrefetchedBlock = nextStart
         val endInclusive = minOf(totalBlocks - 1, nextStart + PREFETCH_AHEAD_BLOCKS - 1)
-        runCatching {
-            prefetchExecutor.execute {
-                for (idx in nextStart..endInclusive) {
-                    if (closed.get()) break
-                    val alreadyCached = synchronized(lock) { blockCache.containsKey(idx) }
-                    if (!alreadyCached) {
-                        getOrDecryptBlock(idx)
+        val toFetch =
+            (nextStart..endInclusive).filter { idx ->
+                !inFlightPrefetch.contains(idx) && getCachedBlock(idx) == null
+            }
+        if (toFetch.isNotEmpty()) {
+            toFetch.forEach { inFlightPrefetch.add(it) }
+            runCatching {
+                prefetchExecutor.execute {
+                    for (idx in toFetch) {
+                        try {
+                            if (closed.get()) break
+                            if (getCachedBlock(idx) == null) {
+                                getOrDecryptBlock(idx)
+                            }
+                        } finally {
+                            inFlightPrefetch.remove(idx)
+                        }
                     }
                 }
+            }.onFailure {
+                toFetch.forEach { inFlightPrefetch.remove(it) }
             }
         }
     }
@@ -156,16 +174,23 @@ class ZMedia2MediaDataSource private constructor(
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         prefetchExecutor.shutdownNow()
+        inFlightPrefetch.clear()
         synchronized(lock) {
             blockCache.clear()
+        }
+        synchronized(ioLock) {
             runCatching { raf.close() }
         }
     }
 
     companion object {
         private const val TAG = "ZMedia2MediaDataSource"
-        private const val CACHE_CAPACITY_BLOCKS = 6
-        private const val PREFETCH_AHEAD_BLOCKS = 2
+
+        // 24 x 256 KiB = 6 MiB LRU cache prevents thrashing on interleaved audio/video tracks & seeks.
+        private const val CACHE_CAPACITY_BLOCKS = 24
+
+        // 6 x 256 KiB = 1.5 MiB lookahead keeps high-bitrate 1080p streams buffered smoothly.
+        private const val PREFETCH_AHEAD_BLOCKS = 6
 
         /**
          * Opens a streaming [ZMedia2MediaDataSource] for [mediaId] if the local encrypted
@@ -177,7 +202,8 @@ class ZMedia2MediaDataSource private constructor(
             mediaId: String,
         ): ZMedia2MediaDataSource? {
             val file = if (mediaId.isNotBlank()) ChatMediaStore.getMediaFile(context, mediaId) else null
-            val canProbe = file != null && file.exists() && file.isFile && file.length() >= DatabaseEncryption.ZMEDIA2_HEADER_BYTES
+            val canProbe =
+                file != null && file.exists() && file.isFile && file.length() >= DatabaseEncryption.ZMEDIA2_HEADER_BYTES
             return if (!canProbe) {
                 null
             } else {

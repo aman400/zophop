@@ -51,6 +51,12 @@ private val ALBUM_TILE_SHAPE = RoundedCornerShape(8.dp)
 /** Provided by the chat timeline LazyColumn so nested uploading/pending items pause heavy infinite animations while scrolling. */
 val LocalChatListScrolling = compositionLocalOf { false }
 
+/**
+ * Static provider carrying a deferred scroll-state reader so parents wrapping a `LazyColumn`
+ * never recompose the entire list on scroll start/stop.
+ */
+val LocalChatListScrollingProvider = androidx.compose.runtime.staticCompositionLocalOf<() -> Boolean> { { false } }
+
 @Composable
 fun ChatPhotoAlbumBubbleContent(
     items: List<Pair<ChatMessageEntity, ChatRichPayload>>,

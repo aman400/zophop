@@ -542,7 +542,9 @@ internal fun ChatTransferProgressOverlay(
                     modifier = Modifier.weight(1f),
                 )
             } else {
-                val isScrolling = LocalChatListScrolling.current
+                val isScrolling =
+                    dev.zophop.ui.chats.LocalChatListScrollingProvider.current() ||
+                        LocalChatListScrolling.current
                 WavyLinearProgressIndicator(
                     progress = if (progress > 0f && !isFinalizing) ({ progress }) else null,
                     color = contentTint,
