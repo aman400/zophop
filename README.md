@@ -1,8 +1,8 @@
 # ZopHop — Private P2P Messaging, Calls & Companion App
 
-[![Version](https://img.shields.io/badge/Version-v4.7.0-10b981?style=flat-square)](https://github.com/aman400/zophop/releases)
+[![Version](https://img.shields.io/badge/Version-v4.7.1-10b981?style=flat-square)](https://github.com/zophop/app/releases)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026--37)-34d399?style=flat-square)](https://developer.android.com)
-[![Desktop](https://img.shields.io/badge/Desktop-macOS%20%7C%20Windows%20%7C%20Linux-38bdf8?style=flat-square)](https://aman400.github.io/zophop/desktop.html)
+[![Desktop](https://img.shields.io/badge/Desktop-macOS%20%7C%20Windows%20%7C%20Linux-38bdf8?style=flat-square)](https://zophop.github.io/app/desktop.html)
 [![License](https://img.shields.io/badge/License-MIT-64748b?style=flat-square)](LICENSE)
 
 **ZopHop** (`dev.zophop`) is an open-source, privacy-first app for **end-to-end encrypted P2P messaging, voice & video calls, and large file sharing** across your own Android and Desktop devices—with no accounts, ads, or required cloud servers.
@@ -62,13 +62,13 @@ Build visual workflows to trigger on SMS, notifications, calls, or schedules, ex
 
 ## Documentation
 
-- **Web Docs**: [aman400.github.io/zophop](https://aman400.github.io/zophop)
-  - [Overview](https://aman400.github.io/zophop/index.html) ([docs/index.html](docs/index.html))
-  - [Desktop Guide](https://aman400.github.io/zophop/desktop.html) ([docs/desktop.html](docs/desktop.html))
-  - [User Manual](https://aman400.github.io/zophop/manual.html) ([docs/manual.html](docs/manual.html))
-  - [Self-Hosted Server Guide](https://aman400.github.io/zophop/server.html) ([docs/server.html](docs/server.html))
-  - [Plugin SDK](https://aman400.github.io/zophop/plugins.html) ([docs/plugins.html](docs/plugins.html))
-  - [Downloads](https://aman400.github.io/zophop/releases.html) ([docs/releases.html](docs/releases.html))
+- **Web Docs**: [zophop.github.io/app/](https://zophop.github.io/app/)
+  - [Overview](https://zophop.github.io/app/index.html) ([docs/index.html](docs/index.html))
+  - [Desktop Guide](https://zophop.github.io/app/desktop.html) ([docs/desktop.html](docs/desktop.html))
+  - [User Manual](https://zophop.github.io/app/manual.html) ([docs/manual.html](docs/manual.html))
+  - [Self-Hosted Server Guide](https://zophop.github.io/app/server.html) ([docs/server.html](docs/server.html))
+  - [Plugin SDK](https://zophop.github.io/app/plugins.html) ([docs/plugins.html](docs/plugins.html))
+  - [Downloads](https://zophop.github.io/app/releases.html) ([docs/releases.html](docs/releases.html))
 - **Markdown Guides**: [Full Manual](DOCUMENTATION.md) | [Self-Hosted Docker Stack](deploy/README.md) | [Release Guide](RELEASE_GUIDE.md)
 
 ---
@@ -80,9 +80,9 @@ Build visual workflows to trigger on SMS, notifications, calls, or schedules, ex
 ./gradlew assembleRelease
 
 # Install on Android (ABI-specific or universal APK)
-adb install -r -g app/build/outputs/apk/release/ZopHop-arm64-v8a-v4.7.0.apk
+adb install -r -g app/build/outputs/apk/release/ZopHop-arm64-v8a-v4.7.1.apk
 # Universal fallback:
-# adb install -r -g app/build/outputs/apk/release/ZopHop-v4.7.0.apk
+# adb install -r -g app/build/outputs/apk/release/ZopHop-v4.7.1.apk
 
 # Run unit tests
 ./gradlew test
@@ -90,7 +90,7 @@ adb install -r -g app/build/outputs/apk/release/ZopHop-arm64-v8a-v4.7.0.apk
 
 > **Android 14–16 Full-Screen Call tip**: On sideloaded APKs, Android may disable `USE_FULL_SCREEN_INTENT` by default. Tap **Enable Full-Screen Calls** on the Chats banner (or open **Settings → App Permissions → Full-Screen Call Alerts**) so incoming calls wake the lock screen.
 
-Pre-built **Android APKs** and **Desktop installers** (`.dmg`, `.msi`, `.deb`) are available on [GitHub Releases](https://github.com/aman400/zophop/releases).
+Pre-built **Android APKs** and **Desktop installers** (`.dmg`, `.msi`, `.deb`) are available on [GitHub Releases](https://github.com/zophop/app/releases).
 
 ---
 

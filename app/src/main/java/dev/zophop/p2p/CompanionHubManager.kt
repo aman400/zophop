@@ -548,13 +548,16 @@ class CompanionHubManager
             body: String,
         ) {
             val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, desktopPeerId) ?: return
-            p2pServiceManager.sendDirectChatMessage(
-                peer = peer,
-                body = body,
-                topic = topic,
-                messageId = UUID.randomUUID().toString(),
-                timeoutSecondsOverride = 12L,
-            )
+            p2pServiceManager
+                .sendDirectChatMessage(
+                    peer = peer,
+                    body = body,
+                    topic = topic,
+                    messageId = UUID.randomUUID().toString(),
+                    timeoutSecondsOverride = 12L,
+                ).onFailure { err ->
+                    Log.w(TAG, "Failed sending $topic to companion $desktopPeerId: ${err.message}")
+                }
         }
 
         private companion object {

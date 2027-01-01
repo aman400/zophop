@@ -1,6 +1,6 @@
 # ZopHop Signed Release & JitPack SDK Guide
 
-<!-- APP_VERSION = "4.7.0" -->
+<!-- APP_VERSION = "4.7.1" -->
 
 This guide details how to generate signed Release APKs and Plugin SDK AARs locally, and how automated GitHub Release + JitPack + Desktop installer distribution works via [`.github/workflows/release.yml`](.github/workflows/release.yml), [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml), and [`jitpack.yml`](jitpack.yml).
 
@@ -33,15 +33,15 @@ KEY_PASSWORD=your_password \
 The signed release binaries and AAR libraries are generated at:
 
 ```text
-app/build/outputs/apk/release/ZopHop-arm64-v8a-v4.7.0.apk
-app/build/outputs/apk/release/ZopHop-armeabi-v7a-v4.7.0.apk
-app/build/outputs/apk/release/ZopHop-x86_64-v4.7.0.apk
-app/build/outputs/apk/release/ZopHop-x86-v4.7.0.apk
-app/build/outputs/apk/release/ZopHop-v4.7.0.apk (Universal - all ABIs)
-external/telegram/build/outputs/apk/release/ZopHop-Telegram-Plugin-v4.7.0.apk
-external/smtp/build/outputs/apk/release/ZopHop-SMTP-Plugin-v4.7.0.apk
-core/plugin-api/build/outputs/aar/zophop-plugin-api-v4.7.0.aar
-core/model/build/outputs/aar/zophop-core-model-v4.7.0.aar
+app/build/outputs/apk/release/ZopHop-arm64-v8a-v4.7.1.apk
+app/build/outputs/apk/release/ZopHop-armeabi-v7a-v4.7.1.apk
+app/build/outputs/apk/release/ZopHop-x86_64-v4.7.1.apk
+app/build/outputs/apk/release/ZopHop-x86-v4.7.1.apk
+app/build/outputs/apk/release/ZopHop-v4.7.1.apk (Universal - all ABIs)
+external/telegram/build/outputs/apk/release/ZopHop-Telegram-Plugin-v4.7.1.apk
+external/smtp/build/outputs/apk/release/ZopHop-SMTP-Plugin-v4.7.1.apk
+core/plugin-api/build/outputs/aar/zophop-plugin-api-v4.7.1.aar
+core/model/build/outputs/aar/zophop-core-model-v4.7.1.aar
 ```
 
 ---
@@ -51,7 +51,7 @@ core/model/build/outputs/aar/zophop-core-model-v4.7.0.aar
 The repository includes a pre-configured release workflow in `.github/workflows/release.yml` triggered on `v*` tag pushes or manual `workflow_dispatch`.
 
 ### Step A: Configure Required Signing Secrets
-GitHub Actions requires your production keystore secrets to sign `ZopHop-v4.7.0.apk`, `ZopHop-Telegram-Plugin-v4.7.0.apk`, and `ZopHop-SMTP-Plugin-v4.7.0.apk` (the workflow refuses to publish an unsigned release if required secrets are missing). Encode `release.keystore` to Base64:
+GitHub Actions requires your production keystore secrets to sign `ZopHop-v4.7.1.apk`, `ZopHop-Telegram-Plugin-v4.7.1.apk`, and `ZopHop-SMTP-Plugin-v4.7.1.apk` (the workflow refuses to publish an unsigned release if required secrets are missing). Encode `release.keystore` to Base64:
 
 ```bash
 base64 -i release.keystore -o keystore_base64.txt
@@ -79,19 +79,19 @@ git push origin "v$VERSION"
 GitHub Actions will automatically:
 1. Validate required signing secrets (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`).
 2. Run static checks and the full unit/integration test suite (`./gradlew ktlintCheck detekt test --stacktrace`).
-3. Build and sign the main app ABI split APKs (`ZopHop-<abi>-v4.7.0.apk`), universal APK (`ZopHop-v4.7.0.apk`), and external plugin APKs (`ZopHop-Telegram-Plugin-v4.7.0.apk`, `ZopHop-SMTP-Plugin-v4.7.0.apk`).
-4. Build release AAR libraries (`zophop-plugin-api-v4.7.0.aar` and `zophop-core-model-v4.7.0.aar`).
+3. Build and sign the main app ABI split APKs (`ZopHop-<abi>-v4.7.1.apk`), universal APK (`ZopHop-v4.7.1.apk`), and external plugin APKs (`ZopHop-Telegram-Plugin-v4.7.1.apk`, `ZopHop-SMTP-Plugin-v4.7.1.apk`).
+4. Build release AAR libraries (`zophop-plugin-api-v4.7.1.aar` and `zophop-core-model-v4.7.1.aar`).
 5. Create a GitHub Release and attach all `.apk` and `.aar` assets.
 6. Run [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml) to build unsigned open-source desktop installers (`.dmg`, `.msi`, `.deb`) + `SHA256SUMS-desktop.txt` and attach them to the same GitHub Release (no desktop signing secrets required).
-7. Run [`.github/workflows/zophop-server-release.yml`](.github/workflows/zophop-server-release.yml) to test and publish the unified multi-arch `ghcr.io/aman400/zophop` container image (`:latest` and version tags) to GitHub Packages (GHCR), which powers both `zophop-server` and `wss-relay`.
+7. Run [`.github/workflows/zophop-server-release.yml`](.github/workflows/zophop-server-release.yml) to test and publish the unified multi-arch `ghcr.io/zophop/app` container image (`:latest` and version tags) to GitHub Packages (GHCR), which powers both `zophop-server` and `wss-relay`.
 
-Once the release tag is pushed, **JitPack** (`jitpack.yml`) builds and serves `com.github.aman400.zophop:plugin-api` and `com.github.aman400.zophop:core-model` publicly without authentication.
+Once the release tag is pushed, **JitPack** (`jitpack.yml`) builds and serves `com.github.zophop.app:plugin-api` and `com.github.zophop.app:core-model` publicly without authentication.
 
 ---
 
 ## 3. Public SDK Consumption via JitPack
 
-External plugin developers can consume the SDK publicly without any token via **JitPack** (see [docs/plugins.html](docs/plugins.html) or the [Online Plugin SDK Docs](https://aman400.github.io/zophop/plugins.html)):
+External plugin developers can consume the SDK publicly without any token via **JitPack** (see [docs/plugins.html](docs/plugins.html) or the [Online Plugin SDK Docs](https://zophop.github.io/app/plugins.html)):
 
 ```kotlin
 // settings.gradle.kts
@@ -99,7 +99,7 @@ maven { url = uri("https://jitpack.io") }
 
 // app/build.gradle.kts
 dependencies {
-    implementation("com.github.aman400.zophop:plugin-api:v4.7.0")
+    implementation("com.github.zophop.app:plugin-api:v4.7.1")
 }
 ```
 
@@ -117,7 +117,7 @@ To test the exact JitPack publication locally in `~/.m2`:
 ## 4. Multi-Arch GHCR Container Image (`zophop`)
 
 Every `v*` tag push (or manual `workflow_dispatch`) also publishes `linux/amd64` and `linux/arm64` Docker images to GitHub Packages:
-- `ghcr.io/aman400/zophop:latest` (and `vX.Y.Z`) — Unified ZopHop Server binary (WSS signaling relay for off-LAN / CGNAT P2P calls & chats, ephemeral >1.5 MiB hybrid file transfers, and encrypted S3/MinIO backups).
+- `ghcr.io/zophop/app:latest` (and `vX.Y.Z`) — Unified ZopHop Server binary (WSS signaling relay for off-LAN / CGNAT P2P calls & chats, ephemeral >1.5 MiB hybrid file transfers, and encrypted S3/MinIO backups).
 
 Deploy or upgrade the full self-hosted VPS stack using [`deploy/docker-compose.yml`](deploy/docker-compose.yml):
 

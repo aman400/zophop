@@ -30,7 +30,7 @@ val sdkVersion =
 val sdkGroup =
     if (isJitPack) {
         providers.gradleProperty("publishGroup")
-            .orElse("com.github.aman400.zophop")
+            .orElse("com.github.zophop.app")
             .get()
     } else {
         "dev.zophop"
@@ -135,7 +135,7 @@ publishing {
         pom {
             name.set("ZopHop Plugin API KMP")
             description.set("Multiplatform contracts and security validators for ZopHop workflow plugins.")
-            url.set("https://github.com/aman400/zophop")
+            url.set("https://github.com/zophop/app")
             licenses {
                 license {
                     name.set("MIT License")
@@ -150,7 +150,7 @@ publishing {
             name = "GitHubPackages"
             val repo =
                 providers.environmentVariable("GITHUB_REPOSITORY")
-                    .orElse("aman400/zophop")
+                    .orElse("zophop/app")
                     .get()
             url = uri("https://maven.pkg.github.com/$repo")
             credentials {

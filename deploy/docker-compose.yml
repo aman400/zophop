@@ -118,7 +118,7 @@ services:
 
   # 4. Tiny E2EE WebSocket Signaling Relay (same unified zophop binary in stateless relay-only mode)
   wss-relay:
-    image: ghcr.io/aman400/zophop:latest
+    image: ghcr.io/zophop/app:latest
     container_name: wss-relay
     restart: unless-stopped
     mem_limit: 32m
@@ -196,7 +196,7 @@ services:
 
   # 6. ZopHop Server (Ephemeral P2P Blobs, Encrypted Backups, S3 Presign)
   zophop-server:
-    image: ghcr.io/aman400/zophop:latest
+    image: ghcr.io/zophop/app:latest
     container_name: zophop-server
     restart: unless-stopped
     mem_limit: 48m

@@ -61,8 +61,8 @@ ZopHop is an open-source, on-device Android automation, encrypted P2P messaging,
 | Module | Role |
 | :--- | :--- |
 | `:app` | Main Android application, navigation shell (Workflows, Chats, Preconditions, Vault, Settings), `AppCallTransportBridge`, `AppChatTransportBridge`, `AppFileTransferBridge`, `ZopHopNotificationListenerService` (notifications & external reply capture), `P2pServiceManager`, `ChatSyncWorker`, `BlobUploadWorker`, `BlobDownloadWorker`, `ChatNotificationActionReceiver`, Quick Settings Tile, and `AppBackupBridge`. |
-| `:core:model` | Domain models (`Workflow`, `Precondition`, `Credential`, `NodeType`, `Serialization.kt`) — published via JitPack as `com.github.aman400.zophop:core-model`. |
-| `:core:plugin-api` / `:core:plugin-api-kmp` | AIDL contracts (`INodePluginService`), `NodePluginManifest`, `NodePluginModule`, `ExecutionContext`, `HttpCredentialAdapter`, `UrlSecurityValidator`, `RegexSafety`, `ExecutionLogFormatter` — published via JitPack as `com.github.aman400.zophop:plugin-api`. |
+| `:core:model` | Domain models (`Workflow`, `Precondition`, `Credential`, `NodeType`, `Serialization.kt`) — published via JitPack as `com.github.zophop.app:core-model`. |
+| `:core:plugin-api` / `:core:plugin-api-kmp` | AIDL contracts (`INodePluginService`), `NodePluginManifest`, `NodePluginModule`, `ExecutionContext`, `HttpCredentialAdapter`, `UrlSecurityValidator`, `RegexSafety`, `ExecutionLogFormatter` — published via JitPack as `com.github.zophop.app:plugin-api`. |
 | `:core:data` / `:core:data-kmp` | Encrypted vault storage (`CredentialRepository`), Room `AppDatabase` (v11 with exported schemas, `chat_messages` rich content/call history/deletion & queue/retry fields, `ChatDao`, `ChatRepository`), `ChatMediaStore` (AES-256-GCM encrypted media + share cache TTL cleanup), `ChatRichContent` (`ChatTransferState`, `ChatRichLimits`), `DefaultWorkflowInitializer`, workflow & log persistence, `SettingsRepository`. |
 | `:core:engine` / `:core:engine-kmp` | `WorkflowEngine`, `PreconditionEvaluator`, `CredentialHealthChecker`, `UnifiedPluginRegistry`, `ExternalPluginExecutor`, `CurlCommandParser`, `MessageSinkExecutor`, `ChatNotificationHelper`, `ChatContextualActionEngine`, `ExternalNotificationReplyRegistry`, and core node executors. |
 | `:core:ui-kmp` | Shared Compose Multiplatform UI contracts & components (`ChatBubbleWidgetRegistry`, `ChatComposerShell` + plugin registry, `CredentialSectionRegistry` / `CredentialFormState`, `WorkflowNodeConfigContracts` / `NodeConfigValidatorCommon` / `WorkflowExecutionLogParser`, `PreconditionEditorState` / `PreconditionLegacyConverterCommon`, and 7 Material 3 theme palettes). |
@@ -80,8 +80,8 @@ ZopHop is an open-source, on-device Android automation, encrypted P2P messaging,
 | `:feature:backup` | Portable JSON backup export/import, dependency resolution, and PBKDF2/AES password encryption. |
 | `:desktopApp` | Compose Multiplatform desktop app (macOS, Windows, Linux) sharing `:core:ui-kmp` composer, widgets, credentials, workflow validation, and precondition state inside a two-pane shell. |
 | `:plugins:*` | Built-in SPI plugin modules (`sms`, `notification`, `ntfy`, `gotify`, `call`, `gps`, `p2p`, `immich-kmp`). |
-| `:external:telegram` | Standalone external plugin APK (`ZopHop-Telegram-Plugin-v4.7.0.apk`) communicating over AIDL IPC. |
-| `:external:smtp` | Standalone external plugin APK (`ZopHop-SMTP-Plugin-v4.7.0.apk`) for STARTTLS/SMTPS/Plain email delivery over AIDL IPC. |
+| `:external:telegram` | Standalone external plugin APK (`ZopHop-Telegram-Plugin-v4.7.1.apk`) communicating over AIDL IPC. |
+| `:external:smtp` | Standalone external plugin APK (`ZopHop-SMTP-Plugin-v4.7.1.apk`) for STARTTLS/SMTPS/Plain email delivery over AIDL IPC. |
 
 ---
 
@@ -174,8 +174,8 @@ Each workflow card displays:
 | **Send SMS Action** | `dev.zophop.plugin.sms.SEND_SMS_ACTION` | Sends an outbound SMS via device SIM using recipient & body templates. | Requires `SEND_SMS` |
 | **Get Current Location** | `dev.zophop.plugin.gps.GET_LOCATION_ACTION` | Fetches GPS/Network/Passive coordinates and Google Maps URL. | `latitude`, `longitude`, `accuracy`, `maps_url` |
 | **Disconnect / Answer Call** | `dev.zophop.plugin.call.DISCONNECT_CALL_ACTION` / `ANSWER_CALL_ACTION` | Rejects or answers incoming calls paired with `CALL_TRIGGER` (Android 9.0+). | `call_status` |
-| **Telegram Notification** *(External APK)* | `dev.zophop.plugin.telegram.TELEGRAM_ACTION` | Sends formatted messages to Telegram chats/channels via `@BotFather` token (`TELEGRAM_AUTH`). | Install `ZopHop-Telegram-Plugin-v4.7.0.apk` |
-| **Send Email (SMTP)** *(External APK)* | `dev.zophop.plugin.smtp.SMTP_ACTION` | Sends plain-text or HTML emails via STARTTLS, SMTPS, or Plain SMTP (`SMTP_AUTH`). | Install `ZopHop-SMTP-Plugin-v4.7.0.apk` |
+| **Telegram Notification** *(External APK)* | `dev.zophop.plugin.telegram.TELEGRAM_ACTION` | Sends formatted messages to Telegram chats/channels via `@BotFather` token (`TELEGRAM_AUTH`). | Install `ZopHop-Telegram-Plugin-v4.7.1.apk` |
+| **Send Email (SMTP)** *(External APK)* | `dev.zophop.plugin.smtp.SMTP_ACTION` | Sends plain-text or HTML emails via STARTTLS, SMTPS, or Plain SMTP (`SMTP_AUTH`). | Install `ZopHop-SMTP-Plugin-v4.7.1.apk` |
 
 ---
 
@@ -386,7 +386,7 @@ Switch between **System**, **Light**, and **Dark** modes and pick from 6 curated
 ## 10. First-Time Setup & Self-Hosted Server Guides
 
 ### Step 1: Install Signed APKs & Starter Workflow
-1. Download the APK matching your device architecture (recommended for smaller download size, e.g., `ZopHop-arm64-v8a-v4.7.0.apk` for modern Android phones, `ZopHop-armeabi-v7a-v4.7.0.apk` for 32-bit ARM, or `ZopHop-x86_64-v4.7.0.apk` / `ZopHop-x86-v4.7.0.apk`), or the universal all-ABI `ZopHop-v4.7.0.apk` (and optionally `ZopHop-Telegram-Plugin-v4.7.0.apk` / `ZopHop-SMTP-Plugin-v4.7.0.apk`) from [GitHub Releases](https://github.com/aman400/zophop/releases). The docs webpage and in-app updater automatically pick the matching ABI APK and fall back to the universal APK if needed.
+1. Download the APK matching your device architecture (recommended for smaller download size, e.g., `ZopHop-arm64-v8a-v4.7.1.apk` for modern Android phones, `ZopHop-armeabi-v7a-v4.7.1.apk` for 32-bit ARM, or `ZopHop-x86_64-v4.7.1.apk` / `ZopHop-x86-v4.7.1.apk`), or the universal all-ABI `ZopHop-v4.7.1.apk` (and optionally `ZopHop-Telegram-Plugin-v4.7.1.apk` / `ZopHop-SMTP-Plugin-v4.7.1.apk`) from [GitHub Releases](https://github.com/zophop/app/releases). The docs webpage and in-app updater automatically pick the matching ABI APK and fall back to the universal APK if needed.
 2. Install on Android 8.0 (API 26) or higher.
    - If Google Play Protect prompts on sideloaded builds, tap **More details** → **Install anyway**.
 3. On first launch, `DefaultWorkflowInitializer` seeds a one-time **Initial Starter Workflow** (`Manual Action Trigger` → `Message Payload Formatter` → `Send System Notification`) and persists initialization in `zophop_workflow_init_prefs` so deleting it keeps it deleted permanently.
@@ -441,7 +441,7 @@ services:
 In Gotify Web UI → **Apps** → **Create Application** `ZopHop` → copy the generated `X-Gotify-Key` into ZopHop's Vault (`GOTIFY_AUTH`).
 
 #### Self-Hosted STUN/TURN, WSS Signaling, ZopHop Server & Wake Stack (`deploy/`)
-For off-LAN P2P audio/video calls, CGNAT signaling, encrypted >1.5 MiB fallback file transfers, and encrypted **Cloud & Chat Backups** (Server Token + S3/MinIO), ZopHop ships a ready-to-run Docker Compose stack in [deploy/README.md](deploy/README.md) pulling the unified multi-arch GHCR image (`ghcr.io/aman400/zophop:latest`, powering both `zophop-server` and `wss-relay`) alongside `coturn`, `minio` (default S3-compatible object store), `ntfy`, `caddy` for automatic Let's Encrypt certificates, and a `cert-sync` cron sidecar:
+For off-LAN P2P audio/video calls, CGNAT signaling, encrypted >1.5 MiB fallback file transfers, and encrypted **Cloud & Chat Backups** (Server Token + S3/MinIO), ZopHop ships a ready-to-run Docker Compose stack in [deploy/README.md](deploy/README.md) pulling the unified multi-arch GHCR image (`ghcr.io/zophop/app:latest`, powering both `zophop-server` and `wss-relay`) alongside `coturn`, `minio` (default S3-compatible object store), `ntfy`, `caddy` for automatic Let's Encrypt certificates, and a `cert-sync` cron sidecar:
 
 ```bash
 cd deploy
@@ -514,6 +514,6 @@ To prevent aggressive OEM task killers from delaying background receivers:
 
 ## 15. Building Custom Plugins (Plugin SDK)
 
-ZopHop distributes `com.github.aman400.zophop:plugin-api:v4.7.0` and `com.github.aman400.zophop:core-model:v4.7.0` publicly via JitPack (and as standalone `.aar` files on GitHub Releases) so anyone can create custom Trigger, Parser, Logic, or Action nodes as standalone Android APKs.
+ZopHop distributes `com.github.zophop.app:plugin-api:v4.7.1` and `com.github.zophop.app:core-model:v4.7.1` publicly via JitPack (and as standalone `.aar` files on GitHub Releases) so anyone can create custom Trigger, Parser, Logic, or Action nodes as standalone Android APKs.
 
-For full interactive documentation of all bridges (`INodePluginService.aidl`, `NodePluginModule`, `NodeExecutor`, `HttpCredentialAdapter`, `ExecutionContext`, `ExecutionLogFormatter`), models (`NodePluginManifest`, `ConfigFieldSpec`, `CredentialSpec`), caller verification, and a **complete step-by-step Slack Notification Plugin example**, open **[docs/plugins.html](docs/plugins.html)** ([Online HTML Docs](https://aman400.github.io/zophop/plugins.html)).
+For full interactive documentation of all bridges (`INodePluginService.aidl`, `NodePluginModule`, `NodeExecutor`, `HttpCredentialAdapter`, `ExecutionContext`, `ExecutionLogFormatter`), models (`NodePluginManifest`, `ConfigFieldSpec`, `CredentialSpec`), caller verification, and a **complete step-by-step Slack Notification Plugin example**, open **[docs/plugins.html](docs/plugins.html)** ([Online HTML Docs](https://zophop.github.io/app/plugins.html)).

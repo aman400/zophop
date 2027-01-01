@@ -4,9 +4,9 @@
    ========================================================================== */
 
 document.addEventListener("DOMContentLoaded", () => {
-  const version = typeof APP_VERSION !== "undefined" ? APP_VERSION : "4.7.0";
+  const version = typeof APP_VERSION !== "undefined" ? APP_VERSION : "4.7.1";
   const desktopVersion = version.split("-")[0];
-  const releaseBase = `https://github.com/aman400/zophop/releases/download/v${version}`;
+  const releaseBase = `https://github.com/zophop/app/releases/download/v${version}`;
 
   // 1. Theme (default dark, persisted)
   const root = document.documentElement;

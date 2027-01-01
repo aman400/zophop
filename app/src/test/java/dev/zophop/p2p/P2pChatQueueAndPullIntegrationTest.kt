@@ -112,6 +112,84 @@ class P2pChatQueueAndPullIntegrationTest {
     }
 
     @Test
+    fun relayConfigAndDirectSend_resolvesVaultRelayCredentialWhenInlineUrlIsBlank() =
+        runBlocking {
+            val chatRepo = RoomChatRepository(dbA.chatDao())
+            val credRepo = RoomCredentialRepository(dbA.credentialDao())
+            val precRepo = RoomPreconditionRepository(dbA.preconditionDao())
+            val wfRepo = RoomWorkflowRepository(dbA.workflowDao(), dbA.preconditionDao())
+            val evaluator = ControllablePreconditionEvaluator(application)
+
+            credRepo.saveCredential(
+                dev.zophop.domain.model.Credential(
+                    id = "relay_vault_1",
+                    name = "Prod Relay",
+                    type = dev.zophop.domain.model.CredentialType.RELAY_AUTH,
+                    dataMap =
+                        mapOf(
+                            "serverUrl" to "wss://relay.example.invalid/p2p/v1/relay",
+                            "token" to "vault-relay-token",
+                        ),
+                ),
+            )
+            val settings =
+                AppSettings(
+                    p2pServerEnabled = true,
+                    p2pRelayEnabled = true,
+                    p2pRelayUrl = "",
+                    p2pRelayToken = "",
+                    p2pRelayCredentialId = "relay_vault_1",
+                )
+            val settingsRepo = FakeSettingsRepository(settings)
+            val manager =
+                P2pServiceManager(
+                    context = application,
+                    settingsRepository = settingsRepo,
+                    credentialRepository = credRepo,
+                    workflowRepository = wfRepo,
+                    workflowEngine = WorkflowEngine(evaluator, credRepo),
+                    chatRepository = chatRepo,
+                    preconditionRepository = precRepo,
+                    preconditionEvaluator = evaluator,
+                )
+
+            val (resolvedUrl, resolvedToken) = manager.resolveWssRelayConfig(settings)
+            assertEquals("wss://relay.example.invalid/p2p/v1/relay", resolvedUrl)
+            assertEquals("vault-relay-token", resolvedToken)
+
+            val idLocal = P2pIdentityStore.ensureLocalIdentity(credRepo, defaultDeviceName = "Phone A")
+            val idDesktop = P2pIdentityStore.ensureLocalIdentity(RoomCredentialRepository(dbB.credentialDao()), defaultDeviceName = "Desktop")
+            val peer =
+                P2pPeerConfig(
+                    name = "Desktop",
+                    peerId = idDesktop.peerId,
+                    deviceName = idDesktop.deviceName,
+                    primaryEndpoint = "https://127.0.0.1:1",
+                    pinSha256 = idDesktop.pinSha256,
+                    sharedSecret = P2pCrypto.generateSharedSecret(),
+                    keyVersion = 1,
+                )
+            P2pIdentityStore.upsertPeer(credRepo, peer)
+
+            // Direct HTTPS to 127.0.0.1:1 fails, so sendDirectChatMessage must fall through to the Vault WSS relay URL
+            // (instead of returning null and reporting only the direct HTTPS error).
+            val result =
+                manager.sendDirectChatMessage(
+                    peer = peer,
+                    body = """{"eventType":"FIND_MY_DEVICE_STATE"}""",
+                    topic = P2pConstants.COMPANION_EVENT_TOPIC,
+                    timeoutSecondsOverride = 2L,
+                )
+            assertTrue(result.isFailure)
+            val errorMsg = result.exceptionOrNull()?.message.orEmpty()
+            assertTrue(
+                "Expected WSS relay attempt error from Vault credential, got: $errorMsg",
+                errorMsg.contains("WSS relay", ignoreCase = true) || errorMsg.contains("relay", ignoreCase = true),
+            )
+            assertFalse("Local identity should stay intact", idLocal.peerId.isBlank())
+        }
+
+    @Test
     fun queueAndRetry_preconditionGatingCoalescesBatchBacksOffExhaustsAndManualRetries() =
         runBlocking {
             val chatRepo = RoomChatRepository(dbA.chatDao())

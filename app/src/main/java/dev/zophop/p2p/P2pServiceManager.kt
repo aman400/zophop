@@ -653,7 +653,8 @@ class P2pServiceManager
             syncListenerState()
         }
 
-        private suspend fun resolveWssRelayConfig(
+        @androidx.annotation.VisibleForTesting
+        internal suspend fun resolveWssRelayConfig(
             settings: dev.zophop.data.AppSettings,
         ): Pair<String, String> {
             val credId = settings.p2pRelayCredentialId.trim()
@@ -1544,9 +1545,10 @@ class P2pServiceManager
                     true
                 } else {
                     val settings = settingsRepository.getSettings()
+                    val (resolvedRelayUrl, _) = resolveWssRelayConfig(settings)
                     !resolveEffectiveRequireVpn(peer) &&
                         settings.p2pRelayEnabled &&
-                        settings.p2pRelayUrl.isNotBlank() &&
+                        resolvedRelayUrl.isNotBlank() &&
                         relayClient.state.value.isConnected
                 }
             }
@@ -1563,8 +1565,9 @@ class P2pServiceManager
             onTransportSent: (() -> Unit)? = null,
         ): Result<P2pDeliveryOutcome>? {
             val settings = settingsRepository.getSettings()
+            val (resolvedRelayUrl, resolvedRelayToken) = resolveWssRelayConfig(settings)
             return when {
-                !settings.p2pRelayEnabled || settings.p2pRelayUrl.isBlank() -> null
+                !settings.p2pRelayEnabled || resolvedRelayUrl.isBlank() -> null
                 peer.peerId.isBlank() || peer.sharedSecret.isBlank() ->
                     Result.failure(IOException("Peer credentials missing for WSS relay"))
                 else -> {
@@ -1582,8 +1585,8 @@ class P2pServiceManager
                         )
                     val relayOutcome =
                         relayClient.sendEnvelope(
-                            rawUrl = settings.p2pRelayUrl,
-                            authToken = settings.p2pRelayToken,
+                            rawUrl = resolvedRelayUrl,
+                            authToken = resolvedRelayToken,
                             localPeerId = localIdentity.peerId,
                             envelope = envelope,
                             timeoutSeconds = timeoutSeconds,

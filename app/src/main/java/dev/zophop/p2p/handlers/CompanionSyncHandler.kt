@@ -139,7 +139,10 @@ internal class CompanionSyncHandler(
                         messages = messages,
                         reactions = reactions,
                     )
-                sendSyncBatch(device.desktopPeerId, batch)
+                val chunks = chunkFullSnapshotBatch(batch)
+                for (chunk in chunks) {
+                    sendSyncBatch(device.desktopPeerId, chunk)
+                }
                 companionRepository.updateLastAckedSeq(device.desktopPeerId, latestSeq)
                 scope.launch { pushAllProfilesToCompanion(device.desktopPeerId) }
             }
@@ -732,6 +735,88 @@ internal class CompanionSyncHandler(
 
     companion object {
         private const val TAG = "CompanionSyncHandler"
+        internal const val MAX_SYNC_BATCH_JSON_BYTES = 400_000
+        private const val EMPTY_CHUNK_OVERHEAD_BYTES = 256
+
+        internal fun chunkFullSnapshotBatch(
+            batch: CompanionSyncBatch,
+            maxBatchJsonBytes: Int = MAX_SYNC_BATCH_JSON_BYTES,
+        ): List<CompanionSyncBatch> {
+            val encodedSize = AppJson.encodeToString(batch).toByteArray(Charsets.UTF_8).size
+            if (encodedSize <= maxBatchJsonBytes || (batch.messages.isEmpty() && batch.reactions.isEmpty())) {
+                return listOf(batch)
+            }
+
+            val metaOnlyBatch = batch.copy(messages = emptyList(), reactions = emptyList())
+            var currentBytes = AppJson.encodeToString(metaOnlyBatch).toByteArray(Charsets.UTF_8).size
+            var hasMetaInCurrent = true
+            var currentMessages = mutableListOf<CompanionMessageSnapshot>()
+            var currentReactions = mutableListOf<CompanionReactionSnapshot>()
+            val rawChunks = mutableListOf<CompanionSyncBatch>()
+
+            fun flushCurrent() {
+                val isFirst = rawChunks.isEmpty()
+                rawChunks +=
+                    if (isFirst) {
+                        batch.copy(
+                            messages = currentMessages,
+                            reactions = currentReactions,
+                        )
+                    } else {
+                        CompanionSyncBatch(
+                            requestId = batch.requestId,
+                            scope = batch.scope,
+                            epochId = batch.epochId,
+                            status = batch.status,
+                            latestSeq = 0L,
+                            messages = currentMessages,
+                            reactions = currentReactions,
+                        )
+                    }
+                currentMessages = mutableListOf()
+                currentReactions = mutableListOf()
+                hasMetaInCurrent = false
+                currentBytes = EMPTY_CHUNK_OVERHEAD_BYTES
+            }
+
+            for (msg in batch.messages) {
+                val itemBytes = AppJson.encodeToString(msg).toByteArray(Charsets.UTF_8).size + 1
+                val hasContent = currentMessages.isNotEmpty() || currentReactions.isNotEmpty() || hasMetaInCurrent
+                if (hasContent && currentBytes + itemBytes > maxBatchJsonBytes) {
+                    flushCurrent()
+                }
+                currentMessages += msg
+                currentBytes += itemBytes
+            }
+
+            for (reaction in batch.reactions) {
+                val itemBytes = AppJson.encodeToString(reaction).toByteArray(Charsets.UTF_8).size + 1
+                val hasContent = currentMessages.isNotEmpty() || currentReactions.isNotEmpty() || hasMetaInCurrent
+                if (hasContent && currentBytes + itemBytes > maxBatchJsonBytes) {
+                    flushCurrent()
+                }
+                currentReactions += reaction
+                currentBytes += itemBytes
+            }
+
+            if (currentMessages.isNotEmpty() || currentReactions.isNotEmpty() || hasMetaInCurrent) {
+                flushCurrent()
+            }
+
+            val total = rawChunks.size
+            return if (total == 1) {
+                rawChunks
+            } else {
+                rawChunks.mapIndexed { index, chunk ->
+                    val isLast = index == total - 1
+                    chunk.copy(
+                        latestSeq = if (isLast) batch.latestSeq else 0L,
+                        hasMore = !isLast,
+                        nextPageToken = "chunk:${index + 1}/$total",
+                    )
+                }
+            }
+        }
 
         fun parseCapabilities(rawJson: String): Set<String> {
             if (rawJson.isBlank()) return emptySet()
