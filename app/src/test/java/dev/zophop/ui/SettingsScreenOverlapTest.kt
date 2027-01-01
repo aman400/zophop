@@ -99,13 +99,20 @@ class SettingsScreenOverlapTest {
 
         composeTestRule.onNodeWithTag("settings_group_automation").performClick()
         composeTestRule.waitForIdle()
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule
+                .onAllNodes(hasTestTag("workflow_execution_alerts_switch"), useUnmergedTree = true)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
 
         // Alerts switch row must maintain horizontal gap
-        val alertsDesc =
+        val alertsDescNode =
             composeTestRule
                 .onNodeWithText("Display ongoing status notifications when background workflows execute", useUnmergedTree = true)
                 .performScrollTo()
-                .bounds()
+        composeTestRule.waitForIdle()
+        val alertsDesc = alertsDescNode.bounds()
         val alertsSwitch =
             composeTestRule
                 .onNodeWithTag("workflow_execution_alerts_switch", useUnmergedTree = true)
@@ -118,11 +125,12 @@ class SettingsScreenOverlapTest {
             .performScrollToNode(hasText("Concurrency & Execution Queue"))
         composeTestRule.waitForIdle()
 
-        val queueTimeoutBadge =
+        val queueTimeoutBadgeNode =
             composeTestRule
                 .onNodeWithText("10m Timeout", useUnmergedTree = true)
                 .performScrollTo()
-                .bounds()
+        composeTestRule.waitForIdle()
+        val queueTimeoutBadge = queueTimeoutBadgeNode.bounds()
         val queueTimeoutDesc =
             composeTestRule
                 .onNodeWithText("Duration queued executions wait for preconditions before expiring", useUnmergedTree = true)
@@ -133,10 +141,18 @@ class SettingsScreenOverlapTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("settings_group_backup").performClick()
         composeTestRule.waitForIdle()
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule
+                .onAllNodes(hasText("Export File"), useUnmergedTree = true)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
 
         // Cloud & Chat Backup page opens directly with Export File / Import File buttons
         composeTestRule.onNodeWithText("Cloud & Chat Backup").assertExists()
-        val exportBtn = composeTestRule.onNodeWithText("Export File", useUnmergedTree = true).performScrollTo().bounds()
+        val exportBtnNode = composeTestRule.onNodeWithText("Export File", useUnmergedTree = true).performScrollTo()
+        composeTestRule.waitForIdle()
+        val exportBtn = exportBtnNode.bounds()
         val importBtn = composeTestRule.onNodeWithText("Import File", useUnmergedTree = true).bounds()
         assertStrictlyLeftOf("exportBtn", exportBtn, "importBtn", importBtn, minGapDp = 8f)
     }
