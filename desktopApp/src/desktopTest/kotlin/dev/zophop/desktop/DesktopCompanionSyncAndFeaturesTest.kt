@@ -363,7 +363,54 @@ class DesktopCompanionSyncAndFeaturesTest {
         assertFalse(restricted.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CHAT_SEND))
         assertFalse(restricted.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.MEDIA_SYNC))
         assertFalse(restricted.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.LOCATION_VIEW))
+        assertFalse(restricted.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.APPS_VIEW))
+        assertFalse(restricted.hasCapability(dev.zophop.plugin.periods.PeriodsMiniAppPlugin.CAP_PERIODS_VIEW))
+        assertFalse(restricted.hasCapability(dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin.CAP_EVENTS_VIEW))
+        assertFalse(restricted.hasCapability(dev.zophop.plugin.immich.ImmichMiniAppPlugin.CAP_IMMICH_BROWSE))
     }
+
+    @Test
+    fun applyConfigSync_syncsImmichWhenImmichPermissionGrantedWithoutCredentialsView() =
+        runBlocking {
+            val appDir = Files.createTempDirectory("zophop_immich_perm_sync_test").toFile()
+            val container = DesktopAppContainer(appDir)
+            try {
+                val withImmichPerm =
+                    dev.zophop.plugin.p2p.CompanionConfigSyncPayload(
+                        primaryPeerId = "phone-1",
+                        immichServerUrl = "https://immich.example.com",
+                        immichApiKey = "secret-api-key",
+                        immichName = "Home Immich",
+                        capabilities = listOf(dev.zophop.plugin.immich.ImmichMiniAppPlugin.CAP_IMMICH_BROWSE),
+                    )
+                container.companionClient.applyEvent(
+                    CompanionEventPacket(
+                        seq = 0L,
+                        epochId = "ep1",
+                        eventType = CompanionEventType.CONFIG_SYNC,
+                        payloadJson = dev.zophop.domain.model.AppJson.encodeToString(withImmichPerm),
+                    ),
+                    viaRelay = false,
+                )
+                val deadline = System.currentTimeMillis() + 2_000L
+                var saved =
+                    container.credentialRepository.getCredentialById(
+                        DesktopCompanionClient.COMPANION_SYNCED_IMMICH_CRED_ID,
+                    )
+                while (saved == null && System.currentTimeMillis() < deadline) {
+                    kotlinx.coroutines.delay(25)
+                    saved =
+                        container.credentialRepository.getCredentialById(
+                            DesktopCompanionClient.COMPANION_SYNCED_IMMICH_CRED_ID,
+                        )
+                }
+                assertNotNull(saved)
+                assertEquals("https://immich.example.com", saved?.dataMap?.get("serverUrl"))
+            } finally {
+                container.shutdownAndAwait()
+                appDir.deleteRecursively()
+            }
+        }
 
     @Test
     fun applyConfigSync_savesAndPurgesSyncedImmichCredential() =

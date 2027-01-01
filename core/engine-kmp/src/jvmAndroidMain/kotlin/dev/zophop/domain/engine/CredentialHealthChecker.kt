@@ -88,18 +88,41 @@ object CredentialHealthChecker {
             log("Starting healthcheck for ${type.uppercase(Locale.ROOT)}")
             val res =
                 runCatching {
-                    when (type.uppercase(Locale.ROOT)) {
-                        CredentialType.IMMICH_AUTH -> checkImmich(dataMap, httpClient, ::log)
-                        CredentialType.BLOB_AUTH -> checkZopHopServer(dataMap, httpClient, ::log)
-                        CredentialType.NTFY_AUTH -> checkNtfy(dataMap, httpClient, ::log)
-                        CredentialType.GOTIFY_AUTH -> checkGotify(dataMap, httpClient, ::log)
-                        CredentialType.RELAY_AUTH -> checkRelay(dataMap, httpClient, ::log)
-                        CredentialType.MAPLIBRE_STYLE -> checkMapLibreStyle(dataMap, httpClient, ::log)
-                        CredentialType.TELEGRAM_AUTH, CredentialType.TELEGRAM_BOT -> checkTelegram(dataMap, httpClient, ::log)
-                        CredentialType.SMTP_AUTH -> checkSmtp(dataMap, ::log)
-                        "PING" -> checkPing(dataMap, ::log)
-                        "HTTP", "HTTPS" -> checkGenericHttp(dataMap, httpClient, ::log)
-                        else -> error("Healthcheck not supported for $type")
+                    val intercepted =
+                        dev.zophop.domain.engine.plugin.EnginePipelines.executeCredentialHealthChain(
+                            request =
+                                dev.zophop.domain.engine.plugin.CredentialHealthRequest(
+                                    credential =
+                                        dev.zophop.domain.model.Credential(
+                                            id = "",
+                                            name = type,
+                                            type = type,
+                                            dataMap = dataMap,
+                                        ),
+                                ),
+                        ) {
+                            dev.zophop.domain.engine.plugin.CredentialHealthProbeResult(handled = false)
+                        }
+                    if (intercepted.handled) {
+                        if (intercepted.isHealthy) {
+                            intercepted.message.ifBlank { "Healthy" }
+                        } else {
+                            throw IllegalStateException(intercepted.message.ifBlank { "Healthcheck failed" })
+                        }
+                    } else {
+                        when (type.uppercase(Locale.ROOT)) {
+                            CredentialType.IMMICH_AUTH -> checkImmich(dataMap, httpClient, ::log)
+                            CredentialType.BLOB_AUTH -> checkZopHopServer(dataMap, httpClient, ::log)
+                            CredentialType.NTFY_AUTH -> checkNtfy(dataMap, httpClient, ::log)
+                            CredentialType.GOTIFY_AUTH -> checkGotify(dataMap, httpClient, ::log)
+                            CredentialType.RELAY_AUTH -> checkRelay(dataMap, httpClient, ::log)
+                            CredentialType.MAPLIBRE_STYLE -> checkMapLibreStyle(dataMap, httpClient, ::log)
+                            CredentialType.TELEGRAM_AUTH, CredentialType.TELEGRAM_BOT -> checkTelegram(dataMap, httpClient, ::log)
+                            CredentialType.SMTP_AUTH -> checkSmtp(dataMap, ::log)
+                            "PING" -> checkPing(dataMap, ::log)
+                            "HTTP", "HTTPS" -> checkGenericHttp(dataMap, httpClient, ::log)
+                            else -> error("Healthcheck not supported for $type")
+                        }
                     }
                 }
             val totalMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)

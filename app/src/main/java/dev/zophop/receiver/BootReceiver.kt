@@ -93,6 +93,22 @@ class BootReceiver : BroadcastReceiver() {
                 }
                 runCatching { liveLocationCoordinator.restoreOnBoot() }
                 runCatching { CloudBackupScheduler.ensurePeriodicFromPrefs(appContext) }
+                runCatching {
+                    dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin.activeRepository?.let { repo ->
+                        dev.zophop.worker.AppointmentReminderScheduler.rescheduleAllPending(appContext, repo)
+                    }
+                }
+                runCatching {
+                    if (
+                        dev.zophop.plugin.api.miniapp.MiniAppRegistry.isEnabled(
+                            dev.zophop.plugin.periods.PeriodsMiniAppPlugin.APP_ID,
+                        )
+                    ) {
+                        dev.zophop.plugin.periods.PeriodsMiniAppPlugin.activeRepository?.let { repo ->
+                            dev.zophop.worker.PeriodReminderScheduler.rescheduleIfEnabled(appContext, repo)
+                        }
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

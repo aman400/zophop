@@ -2,12 +2,14 @@ package dev.zophop.bridge
 
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
+import dev.zophop.data.AppDatabase
 import dev.zophop.data.ChatMediaStore
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatReactionEntity
 import dev.zophop.data.ChatRepository
 import dev.zophop.data.CredentialRepository
 import dev.zophop.data.DatabaseEncryption
+import dev.zophop.data.MiniAppStorageRepository
 import dev.zophop.data.PreconditionEntity
 import dev.zophop.data.PreconditionRepository
 import dev.zophop.data.SettingsRepository
@@ -19,6 +21,8 @@ import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.CredentialType
 import dev.zophop.domain.model.Workflow
 import dev.zophop.feature.backup.BackupBridge
+import dev.zophop.plugin.api.miniapp.MiniAppStorage
+import dev.zophop.ui.appointments.RoomMiniAppStorageAdapter
 import kotlinx.coroutines.flow.firstOrNull
 import java.io.InputStream
 import java.io.OutputStream
@@ -39,6 +43,7 @@ class AppBackupBridge(
     private val externalPluginRegistry: ExternalPluginRegistry? = null,
     private val chatRepository: ChatRepository? = null,
     private val appContext: Context? = null,
+    private val appDatabase: AppDatabase? = null,
 ) : BackupBridge {
     @Inject
     constructor(
@@ -48,6 +53,7 @@ class AppBackupBridge(
         settingsRepository: SettingsRepository,
         externalPluginRegistry: ExternalPluginRegistry,
         chatRepository: ChatRepository,
+        appDatabase: AppDatabase,
         @ApplicationContext context: Context,
     ) : this(
         workflowRepository = workflowRepository,
@@ -60,6 +66,7 @@ class AppBackupBridge(
         externalPluginRegistry = externalPluginRegistry,
         chatRepository = chatRepository,
         appContext = context,
+        appDatabase = appDatabase,
     )
 
     override suspend fun getWorkflows(): List<Workflow> {
@@ -208,6 +215,14 @@ class AppBackupBridge(
                 }
             }
         }
+    }
+
+    override fun getMiniAppStorage(appId: String): MiniAppStorage? {
+        val db = appDatabase ?: return null
+        return RoomMiniAppStorageAdapter(
+            appId = appId,
+            repository = MiniAppStorageRepository(db.miniAppStorageDao()),
+        )
     }
 
     override fun getAppVersion(): String {

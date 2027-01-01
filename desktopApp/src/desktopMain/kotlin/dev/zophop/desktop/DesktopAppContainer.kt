@@ -9,6 +9,7 @@ import dev.zophop.data.ChatRepository
 import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatRichPayload
+import dev.zophop.data.ChatTransferState
 import dev.zophop.data.EncryptedSettingsRepository
 import dev.zophop.data.JvmSettingsStorage
 import dev.zophop.data.PreconditionRepository
@@ -209,10 +210,16 @@ class DesktopAppContainer(
                 soundEnabledProvider = { settingsRepository.getSettings().enableInChatSounds },
             )
 
+        CompanionCapability.ensureCoreRegistered()
         BuiltInPluginRegistry.registerModule(P2pPluginModule)
         BuiltInPluginRegistry.registerModule(NtfyPluginModule)
         BuiltInPluginRegistry.registerModule(GotifyPluginModule)
         BuiltInPluginRegistry.registerModule(ImmichPluginModule)
+        dev.zophop.plugin.api.miniapp.MiniAppRegistry.register(dev.zophop.plugin.immich.ImmichMiniAppPlugin)
+        val immichEnabled = isDesktopMiniAppPersistedEnabled(dev.zophop.plugin.immich.ImmichMiniAppPlugin.APP_ID, defaultEnabled = true)
+        dev.zophop.plugin.api.miniapp.MiniAppRegistry.setEnabled(dev.zophop.plugin.immich.ImmichMiniAppPlugin.APP_ID, immichEnabled)
+        initializeDesktopAppointmentsMiniApp()
+        initializeDesktopPeriodsMiniApp()
 
         p2pClient = P2pClient()
         preconditionEvaluator =
@@ -434,10 +441,93 @@ class DesktopAppContainer(
                     },
             )
 
+        notificationManager.openChatHandler = { chatId ->
+            if (chatId.isNotBlank()) {
+                _pendingOpenChatId.value = chatId
+            }
+        }
+        notificationManager.replyHandler = { chatId, replyText ->
+            val peerId = if (chatId.startsWith("p2p:")) chatId.removePrefix("p2p:").trim() else ""
+            if (peerId.isNotBlank() && replyText.isNotBlank()) {
+                scope.launch {
+                    val peer =
+                        P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId)
+                            ?: companionClient.syncedPeers.value
+                                .firstOrNull { it.peerId.equals(peerId, ignoreCase = true) }
+                                ?.let { sp ->
+                                    P2pPeerConfig(
+                                        peerId = sp.peerId,
+                                        name = sp.name.ifBlank { sp.deviceName },
+                                        deviceName = sp.deviceName,
+                                        username = sp.username,
+                                        primaryEndpoint = sp.primaryEndpoint,
+                                        fallbackEndpoint = sp.fallbackEndpoint,
+                                    )
+                                }
+                    if (peer != null) {
+                        sendChatMessage(peer = peer, body = replyText)
+                    }
+                }
+            }
+        }
+        notificationManager.customActionHandler = { chatId, actionId, _ ->
+            when (actionId) {
+                DesktopNotificationManager.ACTION_MARK_READ ->
+                    if (chatId.isNotBlank()) {
+                        scope.launch { markChatAsReadWithSync(chatId) }
+                    }
+                DesktopNotificationManager.ACTION_ANSWER -> {
+                    notificationManager.stopIncomingCallAlert()
+                    notificationManager.activateWindowHandler()
+                    callCoordinator.acceptIncomingCall()
+                }
+                DesktopNotificationManager.ACTION_DECLINE -> {
+                    notificationManager.stopIncomingCallAlert()
+                    val mirrored = companionClient.activeMirrorCall.value
+                    if (callCoordinator.sessionState.value.phase == dev.zophop.feature.calls.domain.CallPhase.INCOMING_RINGING) {
+                        callCoordinator.rejectIncomingCall()
+                    } else if (mirrored != null) {
+                        companionClient.clearMirrorCall(mirrored.callId)
+                        scope.launch {
+                            companionClient.sendCallEvent(
+                                mirrored.copy(eventType = CompanionCallEventType.DECLINED_ON_COMPANION),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         p2pServer =
             P2pTlsServer(
                 credentialRepository = credentialRepository,
                 onMessageReceived = ::handleInboundP2pMessage,
+                onReceiptReceived = { senderPeerId, messageIds, status ->
+                    when {
+                        status.equals("READ", ignoreCase = true) -> {
+                            val eligibleIds =
+                                messageIds.filter { id ->
+                                    val msg = chatRepository.getMessageById(id) ?: return@filter false
+                                    ChatTransferState.isMediaTransferComplete(msg)
+                                }
+                            if (eligibleIds.isEmpty()) 0 else chatRepository.markMessagesAsReadReceipt(eligibleIds)
+                        }
+                        status.equals("DELIVERED", ignoreCase = true) -> {
+                            val eligibleIds =
+                                messageIds.filter { id ->
+                                    val msg = chatRepository.getMessageById(id) ?: return@filter false
+                                    msg.direction == ChatDirection.OUTGOING &&
+                                        msg.deliveryStatus != ChatDeliveryStatus.READ
+                                }
+                            if (eligibleIds.isEmpty()) {
+                                0
+                            } else {
+                                chatRepository.markPeerMessagesDelivered(senderPeerId, eligibleIds)
+                            }
+                        }
+                        else -> 0
+                    }
+                },
                 pairingValidator = ::validatePairingToken,
                 onPeerPaired = { peer ->
                     P2pIdentityStore.upsertPeer(credentialRepository, peer)
@@ -627,6 +717,278 @@ class DesktopAppContainer(
         val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
         return p2pClient.pingPeer(peer, identity).map { (health, latencyMs) ->
             "${health.deviceName} (${health.status})" to latencyMs
+        }
+    }
+
+    private val _pendingOpenChatId = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    val pendingOpenChatId: kotlinx.coroutines.flow.StateFlow<String?> = _pendingOpenChatId
+
+    fun consumePendingOpenChatId() {
+        _pendingOpenChatId.value = null
+    }
+
+    lateinit var appointmentsRepository: dev.zophop.plugin.appointments.AppointmentRepository
+        private set
+
+    private fun isDesktopMiniAppPersistedEnabled(
+        appId: String,
+        defaultEnabled: Boolean,
+    ): Boolean =
+        runCatching {
+            val prefs = java.util.prefs.Preferences.userRoot().node("dev/zophop/miniapps")
+            val key = if (appId == dev.zophop.plugin.periods.PeriodsMiniAppPlugin.APP_ID) "periods_enabled" else "${appId}_enabled"
+            prefs.getBoolean(key, defaultEnabled)
+        }.getOrDefault(defaultEnabled)
+
+    fun setDesktopMiniAppEnabled(
+        appId: String,
+        enabled: Boolean,
+    ) {
+        if (appId == dev.zophop.plugin.periods.PeriodsMiniAppPlugin.APP_ID) {
+            setDesktopPeriodsEnabled(enabled)
+            return
+        }
+        dev.zophop.plugin.api.miniapp.MiniAppRegistry.setEnabled(appId, enabled)
+        runCatching {
+            val prefs = java.util.prefs.Preferences.userRoot().node("dev/zophop/miniapps")
+            prefs.putBoolean("${appId}_enabled", enabled)
+            prefs.flush()
+        }
+    }
+
+    private fun initializeDesktopAppointmentsMiniApp() {
+        val storageRepo = dev.zophop.data.MiniAppStorageRepository(database.miniAppStorageDao())
+        val storage =
+            dev.zophop.desktop.appointments.DesktopMiniAppStorageAdapter(
+                appId = dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin.APP_ID,
+                repository = storageRepo,
+            )
+        val appointmentRepo = dev.zophop.plugin.appointments.AppointmentRepository(storage = storage)
+        appointmentsRepository = appointmentRepo
+        val scheduler =
+            dev.zophop.desktop.appointments.DesktopAppointmentReminderScheduler(
+                notificationManager = notificationManager,
+                onReminderFired = { id ->
+                    scope.launch(Dispatchers.IO) { appointmentRepo.markReminderFired(id) }
+                },
+            )
+        appointmentRepo.reminderHook =
+            object : dev.zophop.plugin.appointments.AppointmentReminderHook {
+                override fun onSchedule(record: dev.zophop.plugin.appointments.AppointmentRecord) {
+                    scheduler.schedule(record)
+                }
+
+                override fun onCancel(appointmentId: String) {
+                    scheduler.cancel(appointmentId)
+                }
+            }
+        appointmentRepo.syncHook =
+            object : dev.zophop.plugin.appointments.AppointmentSyncHook {
+                override suspend fun onSendEnvelope(
+                    peerId: String,
+                    envelopeJson: String,
+                ): Boolean {
+                    val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId) ?: return false
+                    val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+                    val wireBody =
+                        dev.zophop.data.ChatRichContentCodec.encodeMiniAppEnvelopeWireBody(
+                            appId = dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin.APP_ID,
+                            payloadJson = envelopeJson,
+                        )
+                    return p2pClient
+                        .sendMessage(
+                            P2pMessageSendRequest(
+                                peer = peer,
+                                localIdentity = identity,
+                                topic = dev.zophop.data.ChatRichLimits.MINI_APP_ENVELOPE_TOPIC,
+                                body = wireBody,
+                                messageId = "mini_${java.util.UUID.randomUUID()}",
+                            ),
+                        ).isSuccess
+                }
+
+                override suspend fun onUpdateCardMessage(
+                    messageId: String,
+                    cardPayload: dev.zophop.plugin.appointments.AppointmentCardPayload,
+                ) {
+                    val chatDao = database.chatDao()
+                    val existing = chatDao.getMessageById(messageId) ?: return
+                    val parsed = dev.zophop.data.ChatRichContentCodec.parsePayload(existing.payloadJson) ?: return
+                    val updatedPayloadJson =
+                        dev.zophop.data.ChatRichContentCodec.encodePayload(
+                            parsed.copy(
+                                miniAppPayloadJson = dev.zophop.domain.model.AppJson.encodeToString(cardPayload),
+                            ),
+                        )
+                    chatDao.updatePayloadJson(messageId, updatedPayloadJson)
+                }
+            }
+        val previousActionHandler = notificationManager.customActionHandler
+        notificationManager.customActionHandler = { chatId, actionId, replyText ->
+            when {
+                actionId.startsWith(
+                    dev.zophop.desktop.appointments.DesktopAppointmentReminderScheduler.ACTION_MARK_DONE_PREFIX,
+                ) -> {
+                    val id =
+                        actionId.removePrefix(
+                            dev.zophop.desktop.appointments.DesktopAppointmentReminderScheduler.ACTION_MARK_DONE_PREFIX,
+                        )
+                    scope.launch(Dispatchers.IO) { appointmentRepo.completeOccurrence(id) }
+                }
+                actionId.startsWith(
+                    dev.zophop.desktop.appointments.DesktopAppointmentReminderScheduler.ACTION_SNOOZE_10M_PREFIX,
+                ) -> {
+                    val id =
+                        actionId.removePrefix(
+                            dev.zophop.desktop.appointments.DesktopAppointmentReminderScheduler.ACTION_SNOOZE_10M_PREFIX,
+                        )
+                    scope.launch(Dispatchers.IO) {
+                        appointmentRepo.snooze(id, System.currentTimeMillis() + 10L * 60_000L)
+                    }
+                }
+                else -> previousActionHandler?.invoke(chatId, actionId, replyText)
+            }
+        }
+        dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin.activeRepository = appointmentRepo
+        dev.zophop.plugin.api.miniapp.MiniAppRegistry.register(
+            dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin,
+        )
+        val appointmentsEnabled =
+            isDesktopMiniAppPersistedEnabled(
+                dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin.APP_ID,
+                defaultEnabled = true,
+            )
+        dev.zophop.plugin.api.miniapp.MiniAppRegistry.setEnabled(
+            dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin.APP_ID,
+            appointmentsEnabled,
+        )
+        dev.zophop.core.ui.miniapp.MiniAppUiRegistry.registerCardRenderer(
+            dev.zophop.desktop.appointments.DesktopAppointmentCardRenderer(
+                repository = appointmentRepo,
+                companionStateFlow = companionClient.state,
+            ),
+        )
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                appointmentRepo.getPendingReminders().forEach { scheduler.schedule(it) }
+            }
+            runCatching {
+                appointmentRepo.flushPendingSync()
+            }
+        }
+    }
+
+    lateinit var periodsRepository: dev.zophop.plugin.periods.PeriodRepository
+        private set
+
+    fun setDesktopPeriodsEnabled(enabled: Boolean) {
+        dev.zophop.plugin.api.miniapp.MiniAppRegistry.setEnabled(
+            dev.zophop.plugin.periods.PeriodsMiniAppPlugin.APP_ID,
+            enabled,
+        )
+        runCatching {
+            val prefs = java.util.prefs.Preferences.userRoot().node("dev/zophop/miniapps")
+            prefs.putBoolean("periods_enabled", enabled)
+            prefs.flush()
+        }
+        if (!enabled) {
+            desktopPeriodsScheduler?.cancelAll()
+        } else {
+            scope.launch(Dispatchers.IO) {
+                periodsRepository.hydrateIfNeeded()
+                periodsRepository.rescheduleReminders()
+            }
+        }
+    }
+
+    private var desktopPeriodsScheduler: dev.zophop.desktop.periods.DesktopPeriodReminderScheduler? = null
+
+    private fun initializeDesktopPeriodsMiniApp() {
+        val storageRepo = dev.zophop.data.MiniAppStorageRepository(database.miniAppStorageDao())
+        val storage =
+            dev.zophop.desktop.appointments.DesktopMiniAppStorageAdapter(
+                appId = dev.zophop.plugin.periods.PeriodsMiniAppPlugin.APP_ID,
+                repository = storageRepo,
+            )
+        val periodRepo = dev.zophop.plugin.periods.PeriodRepository(storage = storage)
+        periodsRepository = periodRepo
+        val scheduler = dev.zophop.desktop.periods.DesktopPeriodReminderScheduler(notificationManager)
+        desktopPeriodsScheduler = scheduler
+        periodRepo.isEnabledProvider = {
+            dev.zophop.plugin.api.miniapp.MiniAppRegistry.isEnabled(
+                dev.zophop.plugin.periods.PeriodsMiniAppPlugin.APP_ID,
+            )
+        }
+        periodRepo.reminderHook =
+            object : dev.zophop.plugin.periods.PeriodReminderHook {
+                override fun onScheduleNextPeriod(triggerAtMs: Long, daysBefore: Int, discreet: Boolean) {
+                    scheduler.scheduleNextPeriod(triggerAtMs, daysBefore, discreet)
+                }
+
+                override fun onScheduleLateCheckIn(triggerAtMs: Long, discreet: Boolean) {
+                    scheduler.scheduleLateCheckIn(triggerAtMs, discreet)
+                }
+
+                override fun onScheduleOvulation(triggerAtMs: Long, discreet: Boolean) {
+                    scheduler.scheduleOvulation(triggerAtMs, discreet)
+                }
+
+                override fun onScheduleDailyLog(hour: Int, minute: Int, discreet: Boolean) {
+                    scheduler.scheduleDailyLog(hour, minute, discreet)
+                }
+
+                override fun onCancelAll() {
+                    scheduler.cancelAll()
+                }
+            }
+        periodRepo.syncHook =
+            object : dev.zophop.plugin.periods.PeriodSyncHook {
+                override suspend fun onSendEnvelope(
+                    peerId: String,
+                    envelopeJson: String,
+                ): Boolean {
+                    val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId) ?: return false
+                    val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+                    val wireBody =
+                        dev.zophop.data.ChatRichContentCodec.encodeMiniAppEnvelopeWireBody(
+                            appId = dev.zophop.plugin.periods.PeriodsMiniAppPlugin.APP_ID,
+                            payloadJson = envelopeJson,
+                        )
+                    return p2pClient
+                        .sendMessage(
+                            P2pMessageSendRequest(
+                                peer = peer,
+                                localIdentity = identity,
+                                topic = dev.zophop.data.ChatRichLimits.MINI_APP_ENVELOPE_TOPIC,
+                                body = wireBody,
+                                messageId = "mini_${java.util.UUID.randomUUID()}",
+                            ),
+                        ).isSuccess
+                }
+            }
+        dev.zophop.plugin.periods.PeriodsMiniAppPlugin.activeRepository = periodRepo
+        dev.zophop.plugin.api.miniapp.MiniAppRegistry.register(
+            dev.zophop.plugin.periods.PeriodsMiniAppPlugin,
+        )
+        // Disabled by default until explicitly enabled in Desktop UI
+        val enabled =
+            runCatching {
+                java.util.prefs.Preferences.userRoot().node("dev/zophop/miniapps").getBoolean("periods_enabled", false)
+            }.getOrDefault(false)
+        dev.zophop.plugin.api.miniapp.MiniAppRegistry.setEnabled(
+            dev.zophop.plugin.periods.PeriodsMiniAppPlugin.APP_ID,
+            enabled,
+        )
+        dev.zophop.core.ui.miniapp.MiniAppUiRegistry.registerCardRenderer(
+            dev.zophop.desktop.periods.DesktopPeriodCardRenderer(),
+        )
+        if (enabled) {
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    periodRepo.hydrateIfNeeded()
+                    periodRepo.rescheduleReminders()
+                }
+            }
         }
     }
 

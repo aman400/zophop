@@ -43,11 +43,13 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEmotions
+import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Spa
 import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.outlined.TextFormat
 import androidx.compose.material3.DropdownMenu
@@ -341,6 +343,8 @@ internal fun DesktopChatComposer(
     onSendVoiceNote: (RecordedVoiceNote) -> Unit,
     onError: (String?) -> Unit,
     onPickFromImmich: (() -> Unit)? = null,
+    onPickEvent: (() -> Unit)? = null,
+    onPickCycle: (() -> Unit)? = null,
     onSendSticker: ((StickerItem, ChatMessageEntity?) -> Unit)? = null,
     stickerPackProvider: StickerPackProvider? = null,
     replyTarget: ChatMessageEntity? = null,
@@ -775,6 +779,40 @@ internal fun DesktopChatComposer(
                                                 pickSingleDesktopFile("Select Document", null)?.let(onSendDocumentFile)
                                             },
                                         )
+                                        if (onPickEvent != null) {
+                                            DropdownMenuItem(
+                                                text = { Text("Event") },
+                                                leadingIcon = {
+                                                    Box(
+                                                        modifier = Modifier.size(28.dp).clip(CircleShape).background(Color(0xFF4F46E5).copy(alpha = 0.16f)),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Icon(Icons.Default.Event, contentDescription = null, tint = Color(0xFF4F46E5), modifier = Modifier.size(16.dp))
+                                                    }
+                                                },
+                                                onClick = {
+                                                    showAttachMenu = false
+                                                    onPickEvent()
+                                                },
+                                            )
+                                        }
+                                        if (onPickCycle != null) {
+                                            DropdownMenuItem(
+                                                text = { Text("Cycle") },
+                                                leadingIcon = {
+                                                    Box(
+                                                        modifier = Modifier.size(28.dp).clip(CircleShape).background(Color(0xFFE11D48).copy(alpha = 0.16f)),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Icon(Icons.Default.Spa, contentDescription = null, tint = Color(0xFFE11D48), modifier = Modifier.size(16.dp))
+                                                    }
+                                                },
+                                                onClick = {
+                                                    showAttachMenu = false
+                                                    onPickCycle()
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             }

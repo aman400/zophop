@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PauseCircleOutline
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -116,7 +117,7 @@ internal fun ChatAudioBubbleContent(
 ) {
     val playbackFlow = LocalAudioPlaybackStateFlow.current
     val playbackState =
-        if (playbackFlow != null && isActiveAudio != false) {
+        if (playbackFlow != null && isActiveAudio == true) {
             playbackFlow.collectAsState().value
         } else {
             LocalAudioPlaybackState.current
@@ -510,6 +511,7 @@ internal fun ChatTransferProgressOverlay(
         }
 
     val isTerminal = isCancelled || isFailed
+    val isPausedAtZero = isPaused && progress <= 0f
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = containerColor,
@@ -525,9 +527,9 @@ internal fun ChatTransferProgressOverlay(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (isTerminal) {
+            if (isTerminal || isPausedAtZero) {
                 Icon(
-                    imageVector = Icons.Default.ErrorOutline,
+                    imageVector = if (isTerminal) Icons.Default.ErrorOutline else Icons.Default.PauseCircleOutline,
                     contentDescription = null,
                     tint = contentTint,
                     modifier = Modifier.size(16.dp),
@@ -542,15 +544,26 @@ internal fun ChatTransferProgressOverlay(
                     modifier = Modifier.weight(1f),
                 )
             } else {
-                val isScrolling = LocalChatListScrolling.current
+                val scrollingProvider = dev.zophop.ui.chats.LocalChatListScrollingProvider.current
+                val staticScrolling = LocalChatListScrolling.current
+                val pauseWaveReader =
+                    remember(scrollingProvider, staticScrolling) {
+                        { staticScrolling || scrollingProvider() }
+                    }
                 WavyLinearProgressIndicator(
-                    progress = if (progress > 0f && !isFinalizing) ({ progress }) else null,
+                    progress =
+                        when {
+                            isPaused -> ({ progress.coerceIn(0f, 1f) })
+                            progress > 0f && !isFinalizing -> ({ progress })
+                            else -> null
+                        },
                     color = contentTint,
                     trackColor = contentTint.copy(alpha = 0.2f),
                     strokeWidth = if (compact) 2.5.dp else 3.dp,
                     amplitude = if (compact) 1.8.dp else 2.2.dp,
                     wavelength = if (compact) 14.dp else 18.dp,
-                    animate = !isPaused && !isScrolling,
+                    animate = !isPaused,
+                    pauseWave = pauseWaveReader,
                     modifier = Modifier.weight(1f).widthIn(min = 48.dp),
                 )
                 Text(

@@ -57,6 +57,7 @@ kotlin {
             dependsOn(jvmAndroidMain)
             dependencies {
                 implementation(libs.androidx.core.ktx)
+                implementation(libs.sqlcipher.android)
             }
         }
 

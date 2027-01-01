@@ -43,6 +43,39 @@ object DesktopWidgetRegistry {
             ChatMessageType.CONTACT -> DesktopContactBubbleWidget(message, payload)
             ChatMessageType.LOCATION -> DesktopLocationBubbleWidget(message, payload)
             ChatMessageType.CALL -> DesktopCallBubbleWidget(message, payload)
+            ChatMessageType.MINI_APP_CARD -> DesktopMiniAppCardBubbleWidget(message, payload)
             else -> null
         }
+}
+
+private class DesktopMiniAppCardBubbleWidget(
+    override val message: ChatMessageEntity,
+    private val payload: ChatRichPayload,
+) : ChatBubbleWidget {
+    override val contentType: String = "mini_app_card:${payload.miniAppId}"
+
+    @androidx.compose.runtime.Composable
+    override fun Content(
+        style: dev.zophop.core.ui.chat.widgets.ChatBubbleStyle,
+        inlineFooter: (@androidx.compose.runtime.Composable () -> Unit)?,
+        modifier: androidx.compose.ui.Modifier,
+    ) {
+        val renderer =
+            dev.zophop.core.ui.miniapp.MiniAppUiRegistry.cardRendererFor(payload.miniAppId)
+        androidx.compose.foundation.layout.Column(modifier = modifier) {
+            if (renderer != null) {
+                renderer.Content(
+                    message = message,
+                    payloadJson = payload.miniAppPayloadJson,
+                    modifier = androidx.compose.ui.Modifier,
+                )
+            } else {
+                androidx.compose.material3.Text(
+                    text = message.body.ifBlank { "Shared card (${payload.miniAppId})" },
+                    style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
+                )
+            }
+            inlineFooter?.invoke()
+        }
+    }
 }

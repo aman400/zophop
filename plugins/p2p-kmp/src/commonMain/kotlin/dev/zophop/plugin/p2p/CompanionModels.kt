@@ -1,5 +1,7 @@
 package dev.zophop.plugin.p2p
 
+import dev.zophop.plugin.api.miniapp.CompanionPermissionRegistry
+import dev.zophop.plugin.api.miniapp.CompanionPermissionSpec
 import kotlinx.serialization.Serializable
 
 object CompanionCapability {
@@ -13,22 +15,149 @@ object CompanionCapability {
     const val LOCATION_VIEW = "LOCATION_VIEW"
     const val CREDENTIALS_VIEW = "CREDENTIALS_VIEW"
     const val SETTINGS_VIEW = "SETTINGS_VIEW"
+    const val APPS_VIEW = "APPS_VIEW"
 
-    val DEFAULT_CAPABILITIES: Set<String> =
-        linkedSetOf(
-            CHAT_READ,
-            CHAT_SEND,
-            MEDIA_SYNC,
-            WORKFLOW_SINK_READ,
-            CALL_CONTROL,
-            CALL_MEDIA,
-            CALL_HISTORY_READ,
-            LOCATION_VIEW,
-            CREDENTIALS_VIEW,
-            SETTINGS_VIEW,
+    private const val GROUP_MESSAGING = "messaging"
+    private const val GROUP_CALLS_LOCATION = "calls_location"
+    private const val GROUP_SECURITY_SETTINGS = "security_settings"
+    private const val GROUP_APPS = "apps"
+
+    private val CORE_SPECS: List<CompanionPermissionSpec> =
+        listOf(
+            CompanionPermissionSpec(
+                key = CHAT_READ,
+                title = "Read Chats",
+                description = "View synced conversations and messages",
+                groupId = GROUP_MESSAGING,
+                groupTitle = "Messaging & Workflows",
+                iconKey = "chat",
+                defaultGranted = true,
+                groupOrder = 10,
+            ),
+            CompanionPermissionSpec(
+                key = CHAT_SEND,
+                title = "Send Messages",
+                description = "Reply and send messages from desktop",
+                groupId = GROUP_MESSAGING,
+                groupTitle = "Messaging & Workflows",
+                iconKey = "send",
+                defaultGranted = true,
+                groupOrder = 10,
+            ),
+            CompanionPermissionSpec(
+                key = WORKFLOW_SINK_READ,
+                title = "Workflow Sinks",
+                description = "View workflow message sink threads",
+                groupId = GROUP_MESSAGING,
+                groupTitle = "Messaging & Workflows",
+                iconKey = "workflow",
+                defaultGranted = true,
+                groupOrder = 10,
+            ),
+            CompanionPermissionSpec(
+                key = MEDIA_SYNC,
+                title = "Media Sync",
+                description = "Sync photos, videos, and file attachments",
+                groupId = GROUP_MESSAGING,
+                groupTitle = "Messaging & Workflows",
+                iconKey = "media",
+                defaultGranted = true,
+                groupOrder = 10,
+            ),
+            CompanionPermissionSpec(
+                key = CALL_CONTROL,
+                title = "Call Control",
+                description = "Answer, decline, and manage calls",
+                groupId = GROUP_CALLS_LOCATION,
+                groupTitle = "Calls & Location",
+                iconKey = "call",
+                defaultGranted = true,
+                groupOrder = 20,
+            ),
+            CompanionPermissionSpec(
+                key = CALL_MEDIA,
+                title = "Audio/Video Calls",
+                description = "Make and receive encrypted calls",
+                groupId = GROUP_CALLS_LOCATION,
+                groupTitle = "Calls & Location",
+                iconKey = "videocam",
+                defaultGranted = true,
+                groupOrder = 20,
+            ),
+            CompanionPermissionSpec(
+                key = CALL_HISTORY_READ,
+                title = "Call History",
+                description = "View recent incoming and outgoing calls",
+                groupId = GROUP_CALLS_LOCATION,
+                groupTitle = "Calls & Location",
+                iconKey = "history",
+                defaultGranted = true,
+                groupOrder = 20,
+            ),
+            CompanionPermissionSpec(
+                key = LOCATION_VIEW,
+                title = "Live Location",
+                description = "View shared live location maps",
+                groupId = GROUP_CALLS_LOCATION,
+                groupTitle = "Calls & Location",
+                iconKey = "location",
+                defaultGranted = true,
+                groupOrder = 20,
+            ),
+            CompanionPermissionSpec(
+                key = CREDENTIALS_VIEW,
+                title = "Credentials",
+                description = "View and manage saved Vault credentials",
+                groupId = GROUP_SECURITY_SETTINGS,
+                groupTitle = "Security & Settings",
+                iconKey = "lock",
+                defaultGranted = true,
+                groupOrder = 30,
+            ),
+            CompanionPermissionSpec(
+                key = SETTINGS_VIEW,
+                title = "Settings",
+                description = "Access synced phone relay and backup settings",
+                groupId = GROUP_SECURITY_SETTINGS,
+                groupTitle = "Security & Settings",
+                iconKey = "settings",
+                defaultGranted = true,
+                groupOrder = 30,
+            ),
+            CompanionPermissionSpec(
+                key = APPS_VIEW,
+                title = "Apps & Extensions",
+                description = "Access the Mini Apps & Extensions section on desktop",
+                groupId = GROUP_APPS,
+                groupTitle = "Apps & Extensions",
+                iconKey = "apps",
+                defaultGranted = true,
+                groupOrder = 40,
+            ),
         )
 
-    fun isValid(capability: String): Boolean = capability in DEFAULT_CAPABILITIES
+    init {
+        ensureCoreRegistered()
+    }
+
+    fun ensureCoreRegistered() {
+        CompanionPermissionRegistry.registerGroup(GROUP_MESSAGING, "Messaging & Workflows", order = 10)
+        CompanionPermissionRegistry.registerGroup(GROUP_CALLS_LOCATION, "Calls & Location", order = 20)
+        CompanionPermissionRegistry.registerGroup(GROUP_SECURITY_SETTINGS, "Security & Settings", order = 30)
+        CompanionPermissionRegistry.registerGroup(GROUP_APPS, "Apps & Extensions", order = 40)
+        CompanionPermissionRegistry.registerPermissions(CORE_SPECS)
+    }
+
+    val DEFAULT_CAPABILITIES: Set<String>
+        get() {
+            ensureCoreRegistered()
+            return CompanionPermissionRegistry.defaultKeys()
+        }
+
+    fun isValid(capability: String): Boolean {
+        ensureCoreRegistered()
+        return CompanionPermissionRegistry.isValid(capability)
+    }
 }
 
 object CompanionPlatform {

@@ -568,7 +568,20 @@ class WebRtcCallMediaEngine
                     .builder(appContext)
                     .setUseHardwareAcousticEchoCanceler(JavaAudioDeviceModule.isBuiltInAcousticEchoCancelerSupported())
                     .setUseHardwareNoiseSuppressor(JavaAudioDeviceModule.isBuiltInNoiseSuppressorSupported())
-                    .createAudioDeviceModule()
+                    .setSamplesReadyCallback { audioSamples ->
+                        if (!dev.zophop.feature.calls.domain.CallPipelines.hasActiveAudioTaps) return@setSamplesReadyCallback
+                        val data = audioSamples.data ?: return@setSamplesReadyCallback
+                        dev.zophop.feature.calls.domain.CallPipelines.dispatchAudioFrame(
+                            dev.zophop.feature.calls.domain.AudioFrameChunk(
+                                callId = "",
+                                direction = dev.zophop.feature.calls.domain.CallMediaStreamDirection.LOCAL,
+                                sampleRateHz = audioSamples.sampleRate,
+                                channelCount = audioSamples.channelCount,
+                                pcm16Bytes = data.copyOf(),
+                                timestampMs = System.currentTimeMillis(),
+                            ),
+                        )
+                    }.createAudioDeviceModule()
             val factory =
                 PeerConnectionFactory
                     .builder()

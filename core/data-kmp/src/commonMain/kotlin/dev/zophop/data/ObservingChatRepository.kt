@@ -121,6 +121,18 @@ class ObservingChatRepository(
         return count
     }
 
+    override suspend fun markReadReceiptPending(messageIds: List<String>): Int =
+        delegate.markReadReceiptPending(messageIds)
+
+    override suspend fun getPendingReadReceiptMessages(): List<ChatMessageEntity> =
+        delegate.getPendingReadReceiptMessages()
+
+    override suspend fun getPendingReadReceiptMessagesForPeer(peerId: String): List<ChatMessageEntity> =
+        delegate.getPendingReadReceiptMessagesForPeer(peerId)
+
+    override suspend fun markReadReceiptsSynced(messageIds: List<String>): Int =
+        delegate.markReadReceiptsSynced(messageIds)
+
     override suspend fun togglePinnedStatus(messageId: String) {
         delegate.togglePinnedStatus(messageId)
         listenerProvider()?.onMessagePinChanged(messageId)

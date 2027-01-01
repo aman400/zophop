@@ -427,7 +427,15 @@
 
           <ul>
             <li><strong>Built-in secret types:</strong> Bearer Token, Basic Auth, Custom Header Set, ntfy, Gotify, ZopHop Server (<code>BLOB_AUTH</code>), Relay Auth (<code>RELAY_AUTH</code>), Immich (<code>IMMICH_AUTH</code>), Paired P2P Peers, plus custom forms added by plugins like Telegram and SMTP.</li>
-            <li><strong>Password-protected &amp; local <code>.zophopbackup</code> archives:</strong> Export JSON backups or streaming <code>.zophopbackup</code> archives with separate Chats and Media (Photos, Videos, Audio, Documents) encrypted with PBKDF2-HMAC-SHA256 + AES-256-GCM. When importing, pick <em>Overwrite</em>, <em>Keep Both</em>, or <em>Skip Existing</em>.</li>
+            <li><strong>Password-protected &amp; local <code>.zophopbackup</code> archives:</strong> Export JSON backups or streaming <code>.zophopbackup</code> archives with separate Chats, Media (Photos, Videos, Audio, Documents), and modular per-app <strong>Mini Apps</strong> entries (<code>miniapps/&lt;appId&gt;.json[.enc]</code>) encrypted with PBKDF2-HMAC-SHA256 + AES-256-GCM. When importing, choose which categories and individual mini apps to restore, and pick <em>Overwrite</em>, <em>Keep Both</em>, or <em>Skip Existing</em>.</li>
+            <li><strong>Modular Mini-App Backup &amp; Restore:</strong> Stateful mini apps (such as <strong>Events</strong> and <strong>Cycle Tracker</strong>) participate in backups through a fault-isolated interceptor chain:
+              <ul>
+                <li><strong>Per-app selection (Android &amp; Desktop):</strong> Pick individual apps on both backup and restore. Unchanged app blobs are deduplicated automatically in cloud snapshots.</li>
+                <li><strong>Privacy defaults:</strong> Apps marked <code>OPT_IN_ENCRYPTED</code> (like <strong>Cycle Tracker</strong>) stay unchecked by default and require an explicit confirmation warning if exported without a passphrase.</li>
+                <li><strong>Fresh-device &amp; disabled apps:</strong> Restoring data for a currently disabled app still saves it into encrypted local storage and displays a warning to enable it in <strong>Apps</strong>.</li>
+                <li><strong>Instant refresh:</strong> Restored mini apps immediately reload in-memory state and reschedule reminders with no app restart needed.</li>
+              </ul>
+            </li>
             <li><strong>Encrypted Cloud &amp; Chat Backup (ZopHop Server + S3 / MinIO):</strong>
               <ol>
                 <li><strong>Deploy the server:</strong> Run <code>docker compose up -d</code> in <code>deploy/</code> (runs <code>zophop-server</code> + <code>minio</code> by default, or point <code>S3_ENDPOINT</code>/<code>S3_BUCKET</code> at AWS S3, Cloudflare R2, or Backblaze B2). Set <code>ZOPHOP_DOMAIN</code>, <code>ADMIN_EMAIL</code>, <code>ADMIN_PASSWORD</code>, <code>BACKUP_MASTER_KEY</code>, and optional <code>SMTP_*</code> variables in <code>.env</code>.</li>

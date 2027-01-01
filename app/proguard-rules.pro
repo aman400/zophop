@@ -58,7 +58,7 @@
 # Keep ChatNotificationHelper method invoked via reflection from PlatformEngine.android.kt
 -keep class dev.zophop.domain.engine.executors.ChatNotificationHelper {
     public static final ** INSTANCE;
-    public ** dispatchChatNotification(android.content.Context, dev.zophop.domain.engine.ChatNotifyMode, java.lang.String, java.lang.String, dev.zophop.data.ChatMessageEntity, java.util.List, java.lang.String);
+    public ** dispatchChatNotification(android.content.Context, dev.zophop.domain.engine.executors.ChatNotifyMode, java.lang.String, java.lang.String, dev.zophop.data.ChatMessageEntity, java.util.List, java.lang.String);
 }
 
 # Keep ChatMediaStore methods accessed via reflection from PlatformTransfer.android.kt
@@ -100,7 +100,6 @@
 }
 -keepclassmembers class dev.zophop.domain.model.Credential {
     public java.util.Map getDataMap();
-    public java.lang.String getConfigJson();
 }
 -keep @kotlinx.serialization.Serializable class dev.zophop.** { *; }
 -keepclassmembers @kotlinx.serialization.Serializable class dev.zophop.** {
@@ -158,3 +157,23 @@
 # Core Telecom integration
 -keep class androidx.core.telecom.** { *; }
 -dontwarn androidx.core.telecom.**
+
+# ------------------------------------------------------------------------------
+# SQLCipher (JNI callbacks) & BouncyCastle Argon2id / PQC
+# ------------------------------------------------------------------------------
+-keep class net.zetetic.database.** { *; }
+-keep class net.zetetic.database.sqlcipher.** { *; }
+-keepclassmembers class net.zetetic.database.sqlcipher.** { *; }
+-keep class org.bouncycastle.crypto.generators.Argon2BytesGenerator { *; }
+-keep class org.bouncycastle.crypto.params.Argon2Parameters { *; }
+-keep class org.bouncycastle.crypto.params.Argon2Parameters$Builder { *; }
+-keep class org.bouncycastle.crypto.generators.MLKEMKeyPairGenerator { *; }
+-keep class org.bouncycastle.crypto.kems.MLKEMGenerator { *; }
+-keep class org.bouncycastle.crypto.kems.MLKEMExtractor { *; }
+-keep class org.bouncycastle.crypto.params.MLKEM* { *; }
+-keep class org.bouncycastle.crypto.generators.MLDSAKeyPairGenerator { *; }
+-keep class org.bouncycastle.crypto.signers.MLDSASigner { *; }
+-keep class org.bouncycastle.crypto.params.MLDSA* { *; }
+-keep class org.bouncycastle.crypto.agreement.X25519Agreement { *; }
+-keep class org.bouncycastle.crypto.generators.X25519KeyPairGenerator { *; }
+-keep class org.bouncycastle.crypto.params.X25519* { *; }

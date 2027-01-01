@@ -372,12 +372,18 @@ internal fun ChatReactionChipsRow(
     onToggleReaction: (String) -> Unit,
     onShowDetails: () -> Unit,
 ) {
-    val active = reactions.filter { !it.isRemoved && it.emoji.isNotBlank() }
-    if (active.isEmpty()) return
     val grouped =
-        remember(active) {
-            active.groupBy { it.emoji }.entries.toList()
+        remember(reactions) {
+            reactions
+                .filter { !it.isRemoved && it.emoji.isNotBlank() }
+                .groupBy { it.emoji }
+                .entries
+                .toList()
         }
+    if (grouped.isEmpty()) return
+    // Snapshot emojis present when the row first enters composition so scrolling history back
+    // into view doesn't re-trigger pop-in animations on every recycled bubble.
+    val initialEmojis = remember { grouped.mapTo(HashSet()) { it.key } }
     FlowRow(
         modifier =
             Modifier
@@ -389,16 +395,19 @@ internal fun ChatReactionChipsRow(
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         grouped.forEach { (emoji, list) ->
-            val scaleAnim = remember(emoji) { Animatable(0.4f) }
-            LaunchedEffect(emoji) {
-                scaleAnim.animateTo(
-                    targetValue = 1f,
-                    animationSpec =
-                        spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMediumLow,
-                        ),
-                )
+            val shouldPopIn = emoji !in initialEmojis
+            val scaleAnim = remember(emoji) { Animatable(if (shouldPopIn) 0.4f else 1f) }
+            if (shouldPopIn) {
+                LaunchedEffect(emoji) {
+                    scaleAnim.animateTo(
+                        targetValue = 1f,
+                        animationSpec =
+                            spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMediumLow,
+                            ),
+                    )
+                }
             }
             val hasSelf = list.any { it.reactorPeerId == ChatRichLimits.LOCAL_SELF_REACTOR_ID }
             val chipBg by

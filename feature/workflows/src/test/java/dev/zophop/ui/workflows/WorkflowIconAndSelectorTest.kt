@@ -48,6 +48,7 @@ class WorkflowIconAndSelectorTest {
                     is Precondition.GpsCheck -> "📍"
                     is Precondition.BatteryCheck -> "🔋"
                     is Precondition.ChainCheck -> "⛓️"
+                    is Precondition.PluginCheck -> "🧩"
                 }
             val effectiveIcon = prec.icon.ifBlank { defaultIcon }
             val badgeLabel =
@@ -65,6 +66,8 @@ class WorkflowIconAndSelectorTest {
                             }
                         rawName.removePrefix("⛓️").removePrefix("🔒").removePrefix("🛡️").trim()
                     }
+                    is Precondition.PluginCheck ->
+                        prec.name.ifBlank { prec.checkTypeId.ifBlank { "Plugin Check" } }
                 }
             return "$effectiveIcon $badgeLabel" + if (!prec.isEnabled) " (Disabled)" else ""
         }
@@ -95,6 +98,7 @@ class WorkflowIconAndSelectorTest {
                     is Precondition.GpsCheck -> "📍"
                     is Precondition.BatteryCheck -> "🔋"
                     is Precondition.ChainCheck -> "⛓️"
+                    is Precondition.PluginCheck -> "🧩"
                 }
             val effectiveIcon = prec.icon.ifBlank { defaultIcon }
             val badgeLabel =
@@ -112,6 +116,8 @@ class WorkflowIconAndSelectorTest {
                             }
                         rawName.removePrefix("⛓️").removePrefix("🔒").removePrefix("🛡️").trim()
                     }
+                    is Precondition.PluginCheck ->
+                        prec.name.ifBlank { prec.checkTypeId.ifBlank { "Plugin Check" } }
                 }
             return "$effectiveIcon $badgeLabel" + if (!prec.isEnabled) " (Disabled)" else ""
         }

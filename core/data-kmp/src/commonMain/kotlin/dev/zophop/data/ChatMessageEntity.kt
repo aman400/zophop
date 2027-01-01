@@ -65,6 +65,7 @@ data class ChatMessageEntity(
     val isEdited: Boolean = false,
     val editedAt: Long = 0L,
     val pendingEditSync: Boolean = false,
+    val pendingReadReceiptSync: Boolean = false,
 )
 
 @Entity(

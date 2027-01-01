@@ -14,3 +14,5 @@ internal actual fun urlEncodeUtf8(value: String): String =
     } catch (_: Exception) {
         value
     }
+
+internal actual fun miniAppCurrentEpochMillis(): Long = System.currentTimeMillis()

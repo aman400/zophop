@@ -86,6 +86,17 @@ object ChatWidgetSpecRegistry {
             searchableText = { msg, _ -> msg.body },
         )
 
+    private val miniAppCardSpec =
+        ChatWidgetSpec(
+            formatPreview = { msg, _ -> ChatRichContentFormatter.formatReplyPreview(msg) },
+            searchableText = { msg, payload ->
+                listOfNotNull(
+                    msg.body.takeIf { it.isNotBlank() },
+                    payload?.miniAppCardType?.takeIf { it.isNotBlank() },
+                ).joinToString(" ")
+            },
+        )
+
     private val textSpec =
         ChatWidgetSpec(
             formatPreview = { msg, _ -> ChatRichContentFormatter.formatReplyPreview(msg) },
@@ -108,6 +119,7 @@ object ChatWidgetSpecRegistry {
             ChatMessageType.CONTACT -> contactSpec
             ChatMessageType.LOCATION -> locationSpec
             ChatMessageType.CALL -> callSpec
+            ChatMessageType.MINI_APP_CARD -> miniAppCardSpec
             else -> textSpec
         }
     }

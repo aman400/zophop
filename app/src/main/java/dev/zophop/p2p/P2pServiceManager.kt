@@ -5,6 +5,8 @@ import android.util.Log
 import androidx.core.content.edit
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.zophop.data.AppSettings
+import dev.zophop.data.ChatDeliveryStatus
+import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatRepository
@@ -476,18 +478,33 @@ class P2pServiceManager
                             senderPeerId: String,
                             messageIds: List<String>,
                             status: String,
-                        ): Int =
-                            if (status.equals("READ", ignoreCase = true)) {
-                                val repo = chatRepository ?: return 0
-                                val eligibleIds =
-                                    messageIds.filter { id ->
-                                        val msg = repo.getMessageById(id) ?: return@filter false
-                                        ChatTransferState.isMediaTransferComplete(msg)
+                        ): Int {
+                            val repo = chatRepository ?: return 0
+                            return when {
+                                status.equals("READ", ignoreCase = true) -> {
+                                    val eligibleIds =
+                                        messageIds.filter { id ->
+                                            val msg = repo.getMessageById(id) ?: return@filter false
+                                            ChatTransferState.isMediaTransferComplete(msg)
+                                        }
+                                    if (eligibleIds.isEmpty()) 0 else repo.markMessagesAsReadReceipt(eligibleIds)
+                                }
+                                status.equals("DELIVERED", ignoreCase = true) -> {
+                                    val eligibleIds =
+                                        messageIds.filter { id ->
+                                            val msg = repo.getMessageById(id) ?: return@filter false
+                                            msg.direction == ChatDirection.OUTGOING &&
+                                                msg.deliveryStatus != ChatDeliveryStatus.READ
+                                        }
+                                    if (eligibleIds.isEmpty()) {
+                                        0
+                                    } else {
+                                        repo.markPeerMessagesDelivered(senderPeerId, eligibleIds)
                                     }
-                                if (eligibleIds.isEmpty()) 0 else repo.markMessagesAsReadReceipt(eligibleIds)
-                            } else {
-                                0
+                                }
+                                else -> 0
                             }
+                        }
 
                         override fun onPeerAuthenticatedRequest(peerId: String) {
                             triggerOpportunisticPeerSync(peerId)
@@ -1269,10 +1286,14 @@ class P2pServiceManager
                 val count = repo?.countQueuedOutgoingMessagesForPeer(peerId) ?: 0
                 val reactionCount = repo?.getPendingOutgoingReactionsForPeer(peerId)?.size ?: 0
                 val deleteCount = repo?.getPendingDeleteMessagesForPeer(peerId)?.size ?: 0
+                val readReceiptCount = repo?.getPendingReadReceiptMessagesForPeer(peerId)?.size ?: 0
                 val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
                 val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId)
                 val needsProfileSync = peer != null && localIdentity.profileUpdatedAt > peer.syncedLocalProfileUpdatedAt
                 val hasPendingChatData = count > 0 || reactionCount > 0 || deleteCount > 0
+                if (readReceiptCount > 0) {
+                    syncPendingReadReceipts(targetPeerId = peerId)
+                }
                 if (hasPendingChatData || needsProfileSync) {
                     syncPendingChatMessages(targetPeerId = peerId, ignoreBackoff = true)
                 }
@@ -1786,6 +1807,9 @@ class P2pServiceManager
             messageId: String,
         ) = chatSyncCoordinator.sendReadReceiptForMessage(peerId, messageId)
 
+        suspend fun syncPendingReadReceipts(targetPeerId: String? = null) =
+            chatSyncCoordinator.syncPendingReadReceipts(targetPeerId)
+
         suspend fun sendReplyFromNotification(
             chatId: String,
             chatTitle: String,
@@ -2060,6 +2084,11 @@ class P2pServiceManager
                 override suspend fun onEdit(inbound: P2pInboundMessage, edit: DecodedChatWire.Edit) =
                     handleInboundEdit(inbound, edit)
 
+                override suspend fun onMiniAppEnvelope(
+                    inbound: P2pInboundMessage,
+                    envelope: DecodedChatWire.MiniAppEnvelope,
+                ) = handleInboundMiniAppEnvelope(inbound, envelope)
+
                 override suspend fun onChatMessage(
                     inbound: P2pInboundMessage,
                     message: DecodedChatWire.Message,
@@ -2222,6 +2251,57 @@ class P2pServiceManager
         private suspend fun handleInboundDelete(inbound: P2pInboundMessage, delete: DecodedChatWire.Delete) =
             wireSyncCoordinator.handleInboundDelete(inbound, delete)
 
+        private suspend fun handleInboundMiniAppEnvelope(
+            inbound: P2pInboundMessage,
+            envelope: DecodedChatWire.MiniAppEnvelope,
+        ) {
+            val interceptors =
+                dev.zophop.plugin.api.miniapp.MiniAppRegistry
+                    .getP2pEnvelopeInterceptors()
+                    .filter { it.appId == envelope.appId }
+            if (interceptors.isEmpty()) return
+            val request =
+                dev.zophop.plugin.api.miniapp.P2pMiniAppEnvelope(
+                    appId = envelope.appId,
+                    peerId = inbound.peerId,
+                    payloadJson = envelope.payloadJson,
+                    direction = "INBOUND",
+                )
+            runCatching {
+                dev.zophop.plugin.api.miniapp.RealInterceptorChain.execute(
+                    interceptors = interceptors,
+                    request = request,
+                    circuitBreaker = dev.zophop.plugin.api.miniapp.MiniAppRegistry.circuitBreaker,
+                    terminalHandler = { false },
+                )
+            }.onFailure { e ->
+                Log.w(TAG, "Mini-app envelope interceptor failed for ${envelope.appId}: ${e.message}")
+            }
+        }
+
+        suspend fun sendMiniAppEnvelope(
+            peerId: String,
+            appId: String,
+            payloadJson: String,
+        ): Boolean {
+            if (peerId.isBlank() || appId.isBlank() || payloadJson.isBlank()) return false
+            val plugin = dev.zophop.plugin.api.miniapp.MiniAppRegistry.getPlugin(appId) ?: return false
+            if (plugin.isLocalOnly || !dev.zophop.plugin.api.miniapp.MiniAppRegistry.isEnabled(appId)) return false
+            val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId) ?: return false
+            val settings = settingsRepository.getSettings()
+            val policy = resolveEffectivePolicy(peer, settings)
+            val wireBody = ChatRichContentCodec.encodeMiniAppEnvelopeWireBody(appId, payloadJson)
+            val result =
+                sendDirectChatMessage(
+                    peer = peer,
+                    body = wireBody,
+                    topic = dev.zophop.data.ChatRichLimits.MINI_APP_ENVELOPE_TOPIC,
+                    messageId = "mini_${java.util.UUID.randomUUID()}",
+                    requireVpn = policy.requireVpn,
+                )
+            return result.isSuccess
+        }
+
         suspend fun deleteMessageForEveryone(messageId: String, deleteMedia: Boolean = true): Boolean =
             wireSyncCoordinator.deleteMessageForEveryone(messageId, deleteMedia)
 
@@ -2356,6 +2436,7 @@ class P2pServiceManager
                         is Precondition.GpsCheck -> copy(onFailureAction = PreconditionFailurePolicy.QUEUE)
                         is Precondition.BatteryCheck -> copy(onFailureAction = PreconditionFailurePolicy.QUEUE)
                         is Precondition.ChainCheck -> copy(onFailureAction = PreconditionFailurePolicy.QUEUE)
+                        is Precondition.PluginCheck -> copy(onFailureAction = PreconditionFailurePolicy.QUEUE)
                     }
                 }
         }

@@ -174,7 +174,11 @@ fun ChatFilterStrip(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        items(visibleFilters, key = { "chat_filter_${it.name}" }) { filter ->
+        items(
+            items = visibleFilters,
+            key = { "chat_filter_${it.name}" },
+            contentType = { "chat_filter_pill" },
+        ) { filter ->
             val label =
                 if (filter == ChatThreadFilter.UNREAD && unreadThreadCount > 0) {
                     "Unread ($unreadThreadCount)"

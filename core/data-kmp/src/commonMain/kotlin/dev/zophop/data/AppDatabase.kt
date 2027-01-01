@@ -405,6 +405,33 @@ val MIGRATION_13_14 =
         }
     }
 
+val MIGRATION_14_15 =
+    object : Migration(14, 15) {
+        override fun migrate(connection: SQLiteConnection) {
+            val cols = queryTableColumns(connection, "chat_messages")
+            if ("pendingReadReceiptSync" !in cols) {
+                connection.execSQL(
+                    "ALTER TABLE `chat_messages` ADD COLUMN `pendingReadReceiptSync` INTEGER NOT NULL DEFAULT 0",
+                )
+            }
+        }
+    }
+
+val MIGRATION_15_16 =
+    object : Migration(15, 16) {
+        override fun migrate(connection: SQLiteConnection) {
+            connection.execSQL(
+                "CREATE TABLE IF NOT EXISTS `mini_app_storage` (" +
+                    "`appId` TEXT NOT NULL, " +
+                    "`storageKey` TEXT NOT NULL, " +
+                    "`valueJson` TEXT NOT NULL, " +
+                    "`updatedAt` INTEGER NOT NULL, " +
+                    "PRIMARY KEY(`appId`, `storageKey`)" +
+                    ")",
+            )
+        }
+    }
+
 val ALL_MIGRATIONS =
     arrayOf(
         MIGRATION_4_5,
@@ -417,6 +444,8 @@ val ALL_MIGRATIONS =
         MIGRATION_11_12,
         MIGRATION_12_13,
         MIGRATION_13_14,
+        MIGRATION_14_15,
+        MIGRATION_15_16,
     )
 
 @Suppress("NO_ACTUAL_FOR_EXPECT")
@@ -435,8 +464,9 @@ expect object AppDatabaseConstructor : RoomDatabaseConstructor<AppDatabase> {
         ChatReactionEntity::class,
         CompanionDeviceEntity::class,
         CompanionChangeLogEntity::class,
+        MiniAppStorageEntity::class,
     ],
-    version = 14,
+    version = 16,
     exportSchema = true,
 )
 @ConstructedBy(AppDatabaseConstructor::class)
@@ -452,6 +482,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
 
     abstract fun companionDao(): CompanionDao
+
+    abstract fun miniAppStorageDao(): MiniAppStorageDao
 
     companion object
 }

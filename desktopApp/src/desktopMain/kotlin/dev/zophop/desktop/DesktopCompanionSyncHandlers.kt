@@ -308,6 +308,10 @@ internal suspend fun DesktopCompanionClient.applyConfigSync(config: CompanionCon
         val syncedCaps = config.capabilities.toSet()
         val allowCreds = CompanionCapability.CREDENTIALS_VIEW in syncedCaps
         val allowSettings = CompanionCapability.SETTINGS_VIEW in syncedCaps
+        val allowImmich =
+            allowCreds ||
+                dev.zophop.plugin.immich.ImmichMiniAppPlugin.CAP_IMMICH_BROWSE in syncedCaps ||
+                dev.zophop.plugin.immich.ImmichMiniAppPlugin.CAP_IMMICH_PUSH in syncedCaps
         val syncedRelayUrl = if (allowCreds) config.relayUrl.trim() else ""
         val syncedRelayToken = if (allowCreds) config.relayToken.trim() else ""
         val syncedStunUrls = if (allowCreds || allowSettings) config.callStunUrls.trim() else ""
@@ -357,12 +361,12 @@ internal suspend fun DesktopCompanionClient.applyConfigSync(config: CompanionCon
             }
         val blobToken = if (allowCreds) config.blobServerToken.trim() else ""
         val safeImmichUrl =
-            if (allowCreds) {
+            if (allowImmich) {
                 ImmichClient.normalizeServerUrl(config.immichServerUrl)
             } else {
                 null
             }
-        val immichApiKey = if (allowCreds) config.immichApiKey.trim() else ""
+        val immichApiKey = if (allowImmich) config.immichApiKey.trim() else ""
         val immichName =
             config.immichName.trim().ifBlank { COMPANION_SYNCED_IMMICH_CRED_NAME }
         if (syncedRelayUrl.isNotBlank()) {

@@ -79,9 +79,21 @@ class DesktopNotificationManager(
 
     @Volatile
     var openChatHandler: (chatId: String) -> Unit = onOpenChat
+
+    @Volatile
+    var replyHandler: ((chatId: String, replyText: String) -> Unit)? = null
+
+    @Volatile
+    var customActionHandler: ((chatId: String, actionId: String, replyText: String?) -> Unit)? = null
+
+    @Volatile
+    private var lastNotificationChatId: String = ""
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val osName = System.getProperty("os.name").orEmpty().lowercase()
     private val isLinux = "nux" in osName || "nix" in osName
+    private val isMacOs = "mac" in osName
+    private val isWindows = "win" in osName
 
     private val _inAppToast = MutableStateFlow<DesktopInAppNotification?>(null)
     val inAppToast: StateFlow<DesktopInAppNotification?> = _inAppToast.asStateFlow()
@@ -215,7 +227,13 @@ class DesktopNotificationManager(
             val icon =
                 TrayIcon(trayImage, "ZopHop", menu).apply {
                     isImageAutoSize = true
-                    addActionListener { activateWindowHandler() }
+                    addActionListener {
+                        activateWindowHandler()
+                        val targetChat = lastNotificationChatId
+                        if (targetChat.isNotBlank()) {
+                            openChatHandler(targetChat)
+                        }
+                    }
                 }
             tray.add(icon)
             trayIcon = icon
@@ -246,10 +264,29 @@ class DesktopNotificationManager(
         val cleanBody = preview.ifBlank { "Sent a message" }
         val soundEnabled = soundEnabledProvider()
 
+        val messageActions =
+            listOf(
+                DesktopNotificationAction(
+                    id = ACTION_REPLY,
+                    label = "Reply",
+                    isTextInput = true,
+                    placeholder = "Reply to $cleanTitle…",
+                    submitLabel = "Send",
+                ),
+                DesktopNotificationAction(
+                    id = ACTION_MARK_READ,
+                    label = "Mark Read",
+                ),
+            )
         showOsNotification(
-            title = cleanTitle,
-            body = cleanBody,
-            type = DesktopNotificationType.MESSAGE,
+            DesktopNotificationPayload(
+                id = messageId.ifBlank { UUID.randomUUID().toString() },
+                title = cleanTitle,
+                body = cleanBody,
+                type = DesktopNotificationType.MESSAGE,
+                chatId = chatId,
+                actions = messageActions,
+            ),
         )
         if (!windowFocusedProvider()) {
             requestTaskbarAttention(critical = false)
@@ -296,9 +333,17 @@ class DesktopNotificationManager(
         val body = cleanCaller
 
         showOsNotification(
-            title = title,
-            body = body,
-            type = DesktopNotificationType.CALL,
+            DesktopNotificationPayload(
+                id = effectiveCallId.ifBlank { UUID.randomUUID().toString() },
+                title = title,
+                body = body,
+                type = DesktopNotificationType.CALL,
+                actions =
+                    listOf(
+                        DesktopNotificationAction(id = ACTION_ANSWER, label = "Answer"),
+                        DesktopNotificationAction(id = ACTION_DECLINE, label = "Decline"),
+                    ),
+            ),
         )
         requestTaskbarAttention(critical = true)
         activateWindowHandler()
@@ -408,42 +453,72 @@ class DesktopNotificationManager(
         }
     }
 
-    private fun showOsNotification(
-        title: String,
-        body: String,
-        type: DesktopNotificationType,
-    ) {
-        scope.launch {
-            val delivered =
-                when {
-                    isLinux -> showLinuxNotification(title, body, type)
-                    else -> false
+    fun notifyWithActions(payload: DesktopNotificationPayload) {
+        showOsNotification(payload)
+    }
+
+    private fun handleNativeNotificationEvent(event: DesktopNotificationEvent) {
+        when (event) {
+            is DesktopNotificationEvent.Clicked -> {
+                activateWindowHandler()
+                if (event.chatId.isNotBlank()) {
+                    openChatHandler(event.chatId)
                 }
-            if (!delivered) {
-                // On macOS, osascript notifications are attributed to Script Editor and open it on click.
-                // Using AWT SystemTray keeps notifications associated with ZopHop.
-                showTrayNotification(title, body, type)
+            }
+            is DesktopNotificationEvent.ActionInvoked -> {
+                when (event.actionId) {
+                    ACTION_REPLY -> {
+                        val reply = event.replyText?.trim().orEmpty()
+                        if (reply.isNotBlank() && event.chatId.isNotBlank()) {
+                            replyHandler?.invoke(event.chatId, reply)
+                        } else {
+                            activateWindowHandler()
+                            if (event.chatId.isNotBlank()) openChatHandler(event.chatId)
+                        }
+                    }
+                    else -> customActionHandler?.invoke(event.chatId, event.actionId, event.replyText)
+                }
             }
         }
     }
 
-    private fun showLinuxNotification(
+    private fun showOsNotification(
         title: String,
         body: String,
         type: DesktopNotificationType,
-    ): Boolean {
-        val urgency = if (type == DesktopNotificationType.CALL) "critical" else "normal"
-        return runCatching {
-            val proc =
-                ProcessBuilder(
-                    "notify-send",
-                    "--app-name=ZopHop",
-                    "--urgency=$urgency",
-                    title.take(MAX_TITLE_LEN),
-                    body.take(MAX_BODY_LEN),
-                ).start()
-            proc.waitFor() == 0
-        }.getOrDefault(false)
+        chatId: String = "",
+        actions: List<DesktopNotificationAction> = emptyList(),
+    ) {
+        showOsNotification(
+            DesktopNotificationPayload(
+                title = title,
+                body = body,
+                type = type,
+                chatId = chatId,
+                actions = actions,
+            ),
+        )
+    }
+
+    private fun showOsNotification(payload: DesktopNotificationPayload) {
+        if (payload.chatId.isNotBlank()) {
+            lastNotificationChatId = payload.chatId
+        }
+        scope.launch {
+            val bridge: NativeDesktopNotificationBridge? =
+                when {
+                    isMacOs -> MacOsNativeNotificationBridge
+                    isLinux -> LinuxNativeNotificationBridge
+                    isWindows -> WindowsNativeNotificationBridge
+                    else -> null
+                }
+            val delivered =
+                bridge?.takeIf { it.isAvailable() }?.show(payload, ::handleNativeNotificationEvent) == true
+            if (!delivered) {
+                // Fallback to AWT SystemTray (keeps notifications attributed to ZopHop without Script Editor).
+                showTrayNotification(payload.title, payload.body, payload.type)
+            }
+        }
     }
 
     private fun showTrayNotification(
@@ -703,5 +778,10 @@ class DesktopNotificationManager(
             }
             return img
         }
+
+        const val ACTION_REPLY = "reply"
+        const val ACTION_MARK_READ = "mark_read"
+        const val ACTION_ANSWER = "answer"
+        const val ACTION_DECLINE = "decline"
     }
 }

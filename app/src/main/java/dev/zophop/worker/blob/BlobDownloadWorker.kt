@@ -9,6 +9,7 @@ import androidx.work.workDataOf
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import dev.zophop.data.ChatDeliveryStatus
+import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMediaStore
 import dev.zophop.data.ChatRepository
 import dev.zophop.data.ChatRichContentCodec
@@ -16,6 +17,7 @@ import dev.zophop.data.ChatTransferState
 import dev.zophop.data.CredentialRepository
 import dev.zophop.data.SettingsRepository
 import dev.zophop.domain.model.CredentialType
+import dev.zophop.p2p.P2pServiceManager
 import dev.zophop.worker.immich.ImmichUploadScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -36,6 +38,7 @@ class BlobDownloadWorker
         private val credentialRepository: CredentialRepository,
         private val chatRepository: ChatRepository,
         private val settingsRepository: SettingsRepository,
+        private val p2pServiceManager: P2pServiceManager,
     ) : CoroutineWorker(context, params) {
         private sealed interface DownloadOutcome {
             data object Success : DownloadOutcome
@@ -77,6 +80,14 @@ class BlobDownloadWorker
                         updateTransferStatus(messageId, "COMPLETED", clearError = true)
                         runCatching {
                             val msg = if (messageId.isNotBlank()) chatRepository.getMessageById(messageId) else null
+                            if (msg != null && msg.isRead) {
+                                if (msg.direction == ChatDirection.INCOMING && msg.targetPeerId.isNotBlank()) {
+                                    p2pServiceManager.sendReadReceiptForMessage(
+                                        peerId = msg.targetPeerId,
+                                        messageId = msg.id,
+                                    )
+                                }
+                            }
                             val payload = msg?.let { ChatRichContentCodec.parsePayload(it.payloadJson) }
                             ImmichUploadScheduler.enqueueAutoSaveIfEnabled(
                                 context = context,

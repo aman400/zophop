@@ -32,6 +32,22 @@ object BackupArchiveCodec {
     private const val ENTRY_MEDIA_MANIFEST_PLAIN = "media_manifest.json"
     private const val ENTRY_MEDIA_MANIFEST_ENC = "media_manifest.json.enc"
     private const val PAGE_SIZE = 500
+    private const val MAX_ARCHIVE_ENTRY_BYTES = 64L * 1024 * 1024 // 64 MiB safety cap against zip bombs
+    private val SAFE_ENTRY_SEGMENT_REGEX = Regex("^[A-Za-z0-9._-]+$")
+    private val SAFE_MEDIA_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,128}$")
+    private val SAFE_BLIND_KEY_REGEX = Regex("^[0-9a-fA-F]{32,128}$")
+
+    private fun requireSafeMiniAppEntryId(appId: String): String {
+        val sanitized = appId.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        require(
+            sanitized.isNotBlank() &&
+                sanitized != "." &&
+                sanitized != ".." &&
+                !sanitized.contains("..") &&
+                SAFE_ENTRY_SEGMENT_REGEX.matches(sanitized),
+        ) { "Unsafe mini-app id rejected: $appId" }
+        return sanitized
+    }
 
     private class ArchiveKeys(
         val brk: ByteArray?,
@@ -73,13 +89,27 @@ object BackupArchiveCodec {
     ): BackupArchiveManifest {
         outFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
         val keys = createExportKeys(options)
-        val includesConfig = options.includeWorkflows || options.includeCredentials || options.includePreconditions
-        val configCounts = countConfigItems(includesConfig, configJson)
+        val includesCoreConfig =
+            options.includeWorkflows ||
+                options.includeCredentials ||
+                options.includePreconditions
+        val configCounts = countConfigItems(includesCoreConfig, configJson)
+        val miniAppExport =
+            if (options.includeMiniApps) {
+                exportMiniAppSections(bridge, options, isEncrypted = keys.configKey != null)
+            } else {
+                BackupExportResult()
+            }
+        val exportedMiniAppIds = miniAppExport.miniAppSections.keys.toList()
 
         return try {
             ZipOutputStream(BufferedOutputStream(outFile.outputStream())).use { zip ->
-                if (includesConfig && configJson != null) {
+                if (includesCoreConfig && configJson != null) {
                     writeConfigEntry(zip, configJson, keys.configKey)
+                }
+
+                if (miniAppExport.miniAppSections.isNotEmpty()) {
+                    writeMiniAppEntries(zip, miniAppExport.miniAppSections, keys.configKey)
                 }
 
                 val chatStats =
@@ -99,7 +129,7 @@ object BackupArchiveCodec {
                 val manifest =
                     BackupArchiveManifest(
                         exportedAt = System.currentTimeMillis(),
-                        includesConfig = includesConfig && !configJson.isNullOrBlank(),
+                        includesConfig = includesCoreConfig && !configJson.isNullOrBlank(),
                         includesChats = options.includeChats,
                         includesMedia = options.includeMedia && chatStats.mediaItems.isNotEmpty(),
                         workflowsCount = configCounts.workflows,
@@ -112,6 +142,9 @@ object BackupArchiveCodec {
                         isEncrypted = keys.brk != null,
                         keyEnvelopeJson = keys.keyEnvelope?.let { AppJson.encodeToString(it) },
                         appVersion = options.appVersion,
+                        includesMiniApps = exportedMiniAppIds.isNotEmpty(),
+                        miniAppCount = exportedMiniAppIds.size,
+                        miniAppIds = exportedMiniAppIds,
                     )
                 zip.putNextEntry(ZipEntry(ENTRY_MANIFEST))
                 zip.write(AppJson.encodeToString(manifest).toByteArray(Charsets.UTF_8))
@@ -120,6 +153,36 @@ object BackupArchiveCodec {
             }
         } finally {
             keys.clear()
+        }
+    }
+
+    private suspend fun exportMiniAppSections(
+        bridge: BackupBridge,
+        options: ExportOptions,
+        isEncrypted: Boolean,
+    ): BackupExportResult =
+        BackupChain.runExport(
+            BackupExportContext(
+                isEncrypted = isEncrypted,
+                includeMiniApps = true,
+                selectedMiniAppIds = options.selectedMiniAppIds,
+                storageProvider = { bridge.getMiniAppStorage(it) },
+                isEnabledProvider = { bridge.isMiniAppEnabled(it) },
+                allowOptInEncryptedUnencrypted = options.allowOptInEncryptedUnencrypted,
+            ),
+        )
+
+    private fun writeMiniAppEntries(
+        zip: ZipOutputStream,
+        sections: Map<String, MiniAppBackupPayload>,
+        configKey: ByteArray?,
+    ) {
+        val ext = if (configKey != null) ".json.enc" else ".json"
+        for ((appId, payload) in sections) {
+            val safeId = requireSafeMiniAppEntryId(appId)
+            val entryName = "miniapps/$safeId$ext"
+            val plainBytes = AppJson.encodeToString(MiniAppBackupPayload.serializer(), payload).toByteArray(Charsets.UTF_8)
+            writeOptionallyEncryptedEntry(zip, entryName, plainBytes, configKey)
         }
     }
 
@@ -458,6 +521,8 @@ object BackupArchiveCodec {
         restoreWorkflows: Boolean = true,
         restorePreconditions: Boolean = true,
         restoreCredentials: Boolean = true,
+        restoreMiniApps: Boolean = true,
+        selectedMiniAppIds: Set<String>? = null,
     ): ImportResult {
         val currentAppVersion = bridge.getAppVersion()
         val (manifest, manifestCompat) = readArchiveManifestWithCompatibility(archiveFile, currentAppVersion)
@@ -466,26 +531,48 @@ object BackupArchiveCodec {
         var msgCount = 0
         var reactCount = 0
         var mediaCount = 0
+        var restoredMiniAppCount = 0
+        var restoredMiniAppItems: Map<String, Int> = emptyMap()
         val warnings = manifestCompat.warnings.toMutableList()
         warnings.addAll(keys.warnings)
+        val collectedMiniAppSections = linkedMapOf<String, MiniAppBackupPayload>()
 
         try {
             ZipFile(archiveFile).use { zip ->
                 val shouldRestoreAnyConfig =
-                    restoreConfig && (restoreWorkflows || restorePreconditions || restoreCredentials)
+                    (restoreConfig && (restoreWorkflows || restorePreconditions || restoreCredentials)) ||
+                        (restoreMiniApps && manifest.includesConfig && manifest.miniAppIds.isEmpty())
                 if (shouldRestoreAnyConfig && manifest.includesConfig) {
+                    val effectiveRestoreCore = restoreConfig && (restoreWorkflows || restorePreconditions || restoreCredentials)
                     configCounts =
                         importConfigEntry(
                             zip = zip,
                             bridge = bridge,
                             configKey = keys.configKey,
                             strategy = strategy,
-                            restoreWorkflows = restoreWorkflows,
-                            restorePreconditions = restorePreconditions,
-                            restoreCredentials = restoreCredentials,
+                            restoreWorkflows = effectiveRestoreCore && restoreWorkflows,
+                            restorePreconditions = effectiveRestoreCore && restorePreconditions,
+                            restoreCredentials = effectiveRestoreCore && restoreCredentials,
                             currentAppVersion = currentAppVersion,
+                            outLegacyMiniAppSections = collectedMiniAppSections,
                         )
                     warnings.addAll(configCounts.warnings)
+                }
+
+                if (restoreMiniApps) {
+                    val miniOutcome =
+                        restoreMiniAppsFromArchive(
+                            zip = zip,
+                            bridge = bridge,
+                            manifest = manifest,
+                            configKey = keys.configKey,
+                            strategy = strategy,
+                            selectedMiniAppIds = selectedMiniAppIds,
+                            legacySections = collectedMiniAppSections,
+                        )
+                    restoredMiniAppCount = miniOutcome.restoredAppsCount
+                    restoredMiniAppItems = miniOutcome.restoredCountsByAppId.toMap()
+                    warnings.addAll(miniOutcome.warnings)
                 }
 
                 if (restoreChats && manifest.includesChats) {
@@ -508,10 +595,122 @@ object BackupArchiveCodec {
             importedMessagesCount = msgCount,
             importedReactionsCount = reactCount,
             importedMediaCount = mediaCount,
+            importedMiniAppSectionsCount = restoredMiniAppCount,
+            importedMiniAppItemsByAppId = restoredMiniAppItems,
             message = "Archive restored successfully",
             warnings = warnings.distinct(),
             skippedPreconditionsCount = configCounts.skippedPreconditionsCount,
         )
+    }
+
+    private suspend fun restoreMiniAppsFromArchive(
+        zip: ZipFile,
+        bridge: BackupBridge,
+        manifest: BackupArchiveManifest,
+        configKey: ByteArray?,
+        strategy: ImportConflictStrategy,
+        selectedMiniAppIds: Set<String>?,
+        legacySections: MutableMap<String, MiniAppBackupPayload>,
+    ): BackupRestoreResult {
+        // Modular per-app entries take precedence over any legacy embedded config.json sections.
+        legacySections.putAll(readMiniAppEntries(zip, manifest, configKey, selectedMiniAppIds))
+        val targetSections =
+            if (selectedMiniAppIds != null) {
+                legacySections.filterKeys { it in selectedMiniAppIds }
+            } else {
+                legacySections
+            }
+        return if (targetSections.isEmpty()) {
+            BackupRestoreResult()
+        } else {
+            BackupChain.runRestore(
+                BackupRestoreContext(
+                    strategy = strategy,
+                    restoreMiniApps = true,
+                    selectedMiniAppIds = selectedMiniAppIds,
+                    incomingSections = targetSections,
+                    storageProvider = { bridge.getMiniAppStorage(it) },
+                    isEnabledProvider = { bridge.isMiniAppEnabled(it) },
+                ),
+            )
+        }
+    }
+
+    private fun readMiniAppEntries(
+        zip: ZipFile,
+        manifest: BackupArchiveManifest,
+        configKey: ByteArray?,
+        selectedMiniAppIds: Set<String>?,
+    ): Map<String, MiniAppBackupPayload> {
+        val ext = if (configKey != null) ".json.enc" else ".json"
+        val candidateIds = manifest.miniAppIds
+        return if (candidateIds.isNotEmpty()) {
+            readIndexedMiniAppEntries(zip, candidateIds, ext, configKey, selectedMiniAppIds)
+        } else {
+            scanMiniAppEntries(zip, ext, configKey, selectedMiniAppIds)
+        }
+    }
+
+    private fun readIndexedMiniAppEntries(
+        zip: ZipFile,
+        candidateIds: List<String>,
+        ext: String,
+        configKey: ByteArray?,
+        selectedMiniAppIds: Set<String>?,
+    ): Map<String, MiniAppBackupPayload> {
+        val result = linkedMapOf<String, MiniAppBackupPayload>()
+        candidateIds
+            .filter { selectedMiniAppIds == null || it in selectedMiniAppIds }
+            .forEach { appId ->
+                val safeId = runCatching { requireSafeMiniAppEntryId(appId) }.getOrNull()
+                val payload = safeId?.let { decodeMiniAppEntry(zip, "miniapps/$it$ext", configKey) }
+                if (payload != null) {
+                    result[appId] = payload
+                }
+            }
+        return result
+    }
+
+    private fun scanMiniAppEntries(
+        zip: ZipFile,
+        ext: String,
+        configKey: ByteArray?,
+        selectedMiniAppIds: Set<String>?,
+    ): Map<String, MiniAppBackupPayload> {
+        val result = linkedMapOf<String, MiniAppBackupPayload>()
+        zip.entries().asSequence()
+            .map { it.name }
+            .filter { isScannableMiniAppEntry(it, ext, selectedMiniAppIds) }
+            .forEach { name ->
+                val appId = name.removePrefix("miniapps/").removeSuffix(ext)
+                decodeMiniAppEntry(zip, name, configKey)?.let { payload ->
+                    result[appId] = payload
+                }
+            }
+        return result
+    }
+
+    private fun isScannableMiniAppEntry(
+        name: String,
+        ext: String,
+        selectedMiniAppIds: Set<String>?,
+    ): Boolean {
+        val matchesEnvelope = name.startsWith("miniapps/") && name.endsWith(ext) && !name.contains("..")
+        val appId = name.removePrefix("miniapps/").removeSuffix(ext)
+        val isSingleSegment = !appId.contains('/') && !appId.contains('\\')
+        val isSafe = matchesEnvelope && isSingleSegment && runCatching { requireSafeMiniAppEntryId(appId) }.isSuccess
+        return isSafe && (selectedMiniAppIds == null || appId in selectedMiniAppIds)
+    }
+
+    private fun decodeMiniAppEntry(
+        zip: ZipFile,
+        entryName: String,
+        configKey: ByteArray?,
+    ): MiniAppBackupPayload? {
+        val plainBytes = readOptionallyDecryptedEntry(zip, entryName, configKey) ?: return null
+        return runCatching {
+            AppJson.decodeFromString(MiniAppBackupPayload.serializer(), String(plainBytes, Charsets.UTF_8))
+        }.getOrNull()
     }
 
     private fun deriveImportKeys(
@@ -549,7 +748,22 @@ object BackupArchiveCodec {
         key: ByteArray?,
     ): ByteArray? {
         val entry = zip.getEntry(entryName) ?: return null
-        val raw = zip.getInputStream(entry).readBytes()
+        val raw =
+            zip.getInputStream(entry).use { input ->
+                val buffer = ByteArray(8192)
+                val out = ByteArrayOutputStream()
+                var total = 0L
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    require(total <= MAX_ARCHIVE_ENTRY_BYTES) {
+                        "Backup entry exceeds maximum allowed size: $entryName"
+                    }
+                    out.write(buffer, 0, read)
+                }
+                out.toByteArray()
+            }
         return if (key != null) {
             BackupEnvelopeCrypto.decryptBytesWithKey(raw, key, entryName.toByteArray())
         } else {
@@ -566,6 +780,7 @@ object BackupArchiveCodec {
         restorePreconditions: Boolean,
         restoreCredentials: Boolean,
         currentAppVersion: String = "",
+        outLegacyMiniAppSections: MutableMap<String, MiniAppBackupPayload> = linkedMapOf(),
     ): ArchiveConfigCounts {
         val entryName = if (configKey != null) ENTRY_CONFIG_ENC else ENTRY_CONFIG_PLAIN
         val plainBytes = readOptionallyDecryptedEntry(zip, entryName, configKey) ?: return ArchiveConfigCounts()
@@ -587,6 +802,9 @@ object BackupArchiveCodec {
         if (resolved.credentials.isNotEmpty()) bridge.saveCredentials(resolved.credentials)
         if (resolved.preconditions.isNotEmpty()) bridge.savePreconditions(resolved.preconditions)
         if (resolved.workflows.isNotEmpty()) bridge.saveWorkflows(resolved.workflows)
+        if (parsed.miniAppSections.isNotEmpty()) {
+            outLegacyMiniAppSections.putAll(parsed.miniAppSections)
+        }
         return ArchiveConfigCounts(
             workflows = resolved.workflows.size,
             credentials = resolved.credentials.size,
@@ -676,13 +894,9 @@ object BackupArchiveCodec {
         item: BackupMediaItem,
         mediaWrapKey: ByteArray?,
     ): Boolean {
-        val mediaPath =
-            if (mediaWrapKey != null) {
-                "media/${item.blindKey}.enc"
-            } else {
-                "media/${item.mediaId}.bin"
-            }
-        val mediaEntry = zip.getEntry(mediaPath) ?: return false
+        val safeMediaId = item.mediaId.trim()
+        val mediaEntry = resolveSafeMediaPath(safeMediaId, item.blindKey, mediaWrapKey)?.let { zip.getEntry(it) }
+        if (mediaEntry == null) return false
         val fileDek =
             if (mediaWrapKey != null && item.wrappedDek.isNotBlank()) {
                 BackupEnvelopeCrypto.decryptBytesWithKey(
@@ -695,14 +909,26 @@ object BackupArchiveCodec {
         val tempPlain = File.createTempFile("zrestore_media_", ".tmp")
         return try {
             val decryptedOk = decryptEntryToTempFile(zip, mediaEntry, tempPlain, fileDek)
-            if (decryptedOk && tempPlain.length() > 0L) {
-                tempPlain.inputStream().use { plainIn -> bridge.importMediaFromStream(item.mediaId, plainIn) }.success
-            } else {
-                false
-            }
+            decryptedOk &&
+                tempPlain.length() > 0L &&
+                tempPlain.inputStream().use { plainIn -> bridge.importMediaFromStream(safeMediaId, plainIn) }.success
         } finally {
             fileDek?.fill(0)
             tempPlain.delete()
+        }
+    }
+
+    private fun resolveSafeMediaPath(
+        safeMediaId: String,
+        blindKey: String,
+        mediaWrapKey: ByteArray?,
+    ): String? {
+        if (!SAFE_MEDIA_ID_REGEX.matches(safeMediaId)) return null
+        return if (mediaWrapKey != null) {
+            val safeBlind = blindKey.trim()
+            if (SAFE_BLIND_KEY_REGEX.matches(safeBlind)) "media/$safeBlind.enc" else null
+        } else {
+            "media/$safeMediaId.bin"
         }
     }
 

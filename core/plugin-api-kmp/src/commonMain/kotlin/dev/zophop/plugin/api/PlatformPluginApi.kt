@@ -17,3 +17,5 @@ internal expect fun createThreadSafeStringAnyMap(initial: Map<String, Any>): Mut
 internal expect fun threadSafeSnapshot(map: MutableMap<String, Any>): Map<String, Any>
 
 internal expect fun urlEncodeUtf8(value: String): String
+
+internal expect fun miniAppCurrentEpochMillis(): Long
