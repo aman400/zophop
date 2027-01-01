@@ -118,6 +118,10 @@ class DesktopCompanionClient(
     internal val mutableLoadingOlderChatIds: MutableStateFlow<Set<String>> get() = _loadingOlderChatIds
 
     internal val pendingOlderRequestChatIds = java.util.concurrent.ConcurrentHashMap<String, String>()
+    internal val pendingSnapshotCountsByChat = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    @Volatile
+    internal var pendingSnapshotRequestId: String = ""
 
     internal class PendingChunkBuffer(
         val slots: Array<ByteArray?>,
@@ -786,6 +790,8 @@ class DesktopCompanionClient(
         _hasMoreOlderByChat.value = emptyMap()
         _loadingOlderChatIds.value = emptySet()
         pendingOlderRequestChatIds.clear()
+        pendingSnapshotCountsByChat.clear()
+        pendingSnapshotRequestId = ""
         pendingMediaChunks.clear()
         profileSyncRequestedThisSession = false
         container.locationManager.clearAllSessions()

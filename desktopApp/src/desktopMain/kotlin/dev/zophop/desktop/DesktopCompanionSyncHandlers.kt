@@ -56,13 +56,19 @@ internal suspend fun DesktopCompanionClient.applySyncBatch(
             return
         }
     }
+    val isFullSnapshot = batch.scope == CompanionSyncScope.FULL_SNAPSHOT
+    val isChunkedSnapshot = isFullSnapshot && batch.nextPageToken.startsWith("chunk:")
+    val isContinuationChunk = isChunkedSnapshot && !batch.nextPageToken.startsWith("chunk:1/")
+    val isFinalSnapshotChunk = !isFullSnapshot || !batch.hasMore
+
     batch.config?.let { applyConfigSync(it) }
     batch.localProfile?.let { lp ->
         if (lp.avatarBase64.isNotBlank() || lp.coverBase64.isNotBlank()) {
             container.applyCompanionLocalProfile(lp)
         }
     }
-    if (batch.scope == CompanionSyncScope.FULL_SNAPSHOT || batch.peers.isNotEmpty()) {
+    val shouldReplacePeers = (isFullSnapshot && !isContinuationChunk) || batch.peers.isNotEmpty()
+    if (shouldReplacePeers) {
         val previousPeerIds = mutableSyncedPeers.value.map { it.peerId }
         val existingById = mutableSyncedPeers.value.associateBy { it.peerId.lowercase() }
         val merged =
@@ -76,7 +82,7 @@ internal suspend fun DesktopCompanionClient.applySyncBatch(
             }
         mutableSyncedPeers.value = merged
         persistSyncedPeers(merged)
-        if (batch.scope == CompanionSyncScope.FULL_SNAPSHOT) {
+        if (isFullSnapshot && !isContinuationChunk) {
             val incomingIdsLower = batch.peers.map { it.peerId.lowercase() }.toSet()
             val removedIds =
                 previousPeerIds.filter { it.lowercase() !in incomingIdsLower }
@@ -117,14 +123,36 @@ internal suspend fun DesktopCompanionClient.applySyncBatch(
     }
     when (batch.scope) {
         CompanionSyncScope.FULL_SNAPSHOT -> {
-            val countsByChat = batch.messages.groupingBy { it.chatId }.eachCount()
-            val nextMap = mutableHasMoreOlderByChat.value.toMutableMap()
-            countsByChat.forEach { (cid, count) ->
-                if (count >= P2pConstants.COMPANION_INITIAL_MESSAGES_PER_CHAT) {
-                    nextMap[cid] = true
+            val chunkCounts = batch.messages.groupingBy { it.chatId }.eachCount()
+            if (isChunkedSnapshot) {
+                val reqKey = batch.requestId.ifBlank { batch.epochId }
+                if (!isContinuationChunk || pendingSnapshotRequestId != reqKey) {
+                    pendingSnapshotCountsByChat.clear()
+                    pendingSnapshotRequestId = reqKey
                 }
+                chunkCounts.forEach { (cid, count) ->
+                    pendingSnapshotCountsByChat.merge(cid, count, Int::plus)
+                }
+                if (isFinalSnapshotChunk) {
+                    val nextMap = mutableHasMoreOlderByChat.value.toMutableMap()
+                    pendingSnapshotCountsByChat.forEach { (cid, count) ->
+                        if (count >= P2pConstants.COMPANION_INITIAL_MESSAGES_PER_CHAT) {
+                            nextMap[cid] = true
+                        }
+                    }
+                    mutableHasMoreOlderByChat.value = nextMap
+                    pendingSnapshotCountsByChat.clear()
+                    pendingSnapshotRequestId = ""
+                }
+            } else {
+                val nextMap = mutableHasMoreOlderByChat.value.toMutableMap()
+                chunkCounts.forEach { (cid, count) ->
+                    if (count >= P2pConstants.COMPANION_INITIAL_MESSAGES_PER_CHAT) {
+                        nextMap[cid] = true
+                    }
+                }
+                mutableHasMoreOlderByChat.value = nextMap
             }
-            mutableHasMoreOlderByChat.value = nextMap
         }
         CompanionSyncScope.OLDER_MESSAGES -> {
             val targetChatId =
@@ -136,18 +164,29 @@ internal suspend fun DesktopCompanionClient.applySyncBatch(
             }
         }
     }
-    val nextSeq = maxOf(mutableState.value.lastSyncedSeq, batch.latestSeq)
-    val snapshotDone = mutableState.value.snapshotDone || batch.scope == CompanionSyncScope.FULL_SNAPSHOT
-    persistSyncCursor(batch.epochId.ifBlank { mutableState.value.epochId }, nextSeq, snapshotDone)
-    mutableState.value =
-        mutableState.value.copy(
-            status = if (viaRelay) CompanionConnectionStatus.CONNECTED_RELAY else CompanionConnectionStatus.CONNECTED_LAN,
-            epochId = batch.epochId.ifBlank { mutableState.value.epochId },
-            lastSyncedSeq = nextSeq,
-            snapshotDone = snapshotDone,
-            lastSyncAtMs = System.currentTimeMillis(),
-            lastError = "",
-        )
+    val nextEpoch = batch.epochId.ifBlank { mutableState.value.epochId }
+    if (isFullSnapshot && !isFinalSnapshotChunk) {
+        mutableState.value =
+            mutableState.value.copy(
+                status = CompanionConnectionStatus.SYNCING,
+                epochId = nextEpoch,
+                lastSyncAtMs = System.currentTimeMillis(),
+                lastError = "",
+            )
+    } else {
+        val nextSeq = maxOf(mutableState.value.lastSyncedSeq, batch.latestSeq)
+        val snapshotDone = mutableState.value.snapshotDone || isFullSnapshot
+        persistSyncCursor(nextEpoch, nextSeq, snapshotDone)
+        mutableState.value =
+            mutableState.value.copy(
+                status = if (viaRelay) CompanionConnectionStatus.CONNECTED_RELAY else CompanionConnectionStatus.CONNECTED_LAN,
+                epochId = nextEpoch,
+                lastSyncedSeq = nextSeq,
+                snapshotDone = snapshotDone,
+                lastSyncAtMs = System.currentTimeMillis(),
+                lastError = "",
+            )
+    }
 }
 
 internal suspend fun DesktopCompanionClient.applyEvent(
