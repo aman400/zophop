@@ -24,6 +24,7 @@ import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -31,6 +32,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +56,7 @@ import dev.zophop.feature.backup.CloudSnapshotManifest
 import dev.zophop.feature.backup.CloudSnapshotRecord
 import dev.zophop.feature.backup.ExportOptions
 import dev.zophop.feature.backup.MediaBackupFilter
+import dev.zophop.feature.backup.MiniAppBackupInfo
 import dev.zophop.ui.credentials.resolveBackupServerToken
 import dev.zophop.worker.backup.CloudBackupFrequency
 import dev.zophop.worker.backup.CloudBackupPrefs
@@ -108,11 +111,21 @@ fun CloudBackupDialog(
     var allWorkflows by remember { mutableStateOf<List<Workflow>>(emptyList()) }
     var allPreconditions by remember { mutableStateOf<List<PreconditionEntity>>(emptyList()) }
     var allVaultCredentials by remember { mutableStateOf<List<Credential>>(emptyList()) }
+    var allMiniApps by remember { mutableStateOf<List<MiniAppBackupInfo>>(emptyList()) }
 
     LaunchedEffect(backupService) {
         allWorkflows = backupService.getAvailableWorkflows()
         allPreconditions = backupService.getAvailablePreconditions()
         allVaultCredentials = backupService.getAvailableCredentials()
+        allMiniApps = backupService.getAvailableMiniApps()
+    }
+
+    var pendingLocalImportFile by remember { mutableStateOf<File?>(null) }
+    val latestPendingImportFile by rememberUpdatedState(pendingLocalImportFile)
+    DisposableEffect(Unit) {
+        onDispose {
+            latestPendingImportFile?.takeIf { it.exists() }?.delete()
+        }
     }
 
     var includeWorkflows by remember { mutableStateOf(prefs.getBoolean(CloudBackupPrefs.KEY_INCLUDE_WORKFLOWS, true)) }
@@ -131,6 +144,12 @@ fun CloudBackupDialog(
     var customCredentialSelection by remember { mutableStateOf(prefs.getBoolean(CloudBackupPrefs.KEY_CREDENTIAL_SELECTION_CUSTOM, false)) }
     var selectedBackupCredentialIds by remember {
         mutableStateOf(prefs.getStringSet(CloudBackupPrefs.KEY_SELECTED_CREDENTIAL_IDS, emptySet()).orEmpty().toSet())
+    }
+
+    var includeMiniApps by remember { mutableStateOf(prefs.getBoolean(CloudBackupPrefs.KEY_INCLUDE_MINI_APPS, true)) }
+    var customMiniAppSelection by remember { mutableStateOf(prefs.getBoolean(CloudBackupPrefs.KEY_MINI_APP_SELECTION_CUSTOM, false)) }
+    var selectedMiniAppIds by remember {
+        mutableStateOf(prefs.getStringSet(CloudBackupPrefs.KEY_SELECTED_MINI_APP_IDS, emptySet()).orEmpty().toSet())
     }
 
     var autoIncludeDependencies by remember { mutableStateOf(prefs.getBoolean(CloudBackupPrefs.KEY_AUTO_INCLUDE_DEPS, true)) }
@@ -169,7 +188,6 @@ fun CloudBackupDialog(
     var isBusy by remember { mutableStateOf(false) }
     var showLocalExportPicker by remember { mutableStateOf(false) }
     var pendingLocalExportOptions by remember { mutableStateOf<ExportOptions?>(null) }
-    var pendingLocalImportFile by remember { mutableStateOf<File?>(null) }
     var pendingLocalManifest by remember { mutableStateOf<BackupArchiveManifest?>(null) }
     var showRemoteHistoryDialog by remember { mutableStateOf(false) }
     var pendingRemoteSnapshot by remember { mutableStateOf<CloudSnapshotRecord?>(null) }
@@ -218,9 +236,11 @@ fun CloudBackupDialog(
             includeWorkflows = includeWorkflows,
             includeCredentials = includeCredentials,
             includePreconditions = includePreconditions,
+            includeMiniApps = includeMiniApps,
             selectedWorkflowIds = if (customWorkflowSelection) selectedWorkflowIds else null,
             selectedCredentialIds = if (customCredentialSelection) selectedBackupCredentialIds else null,
             selectedPreconditionIds = if (customPreconditionSelection) selectedPreconditionIds else null,
+            selectedMiniAppIds = if (customMiniAppSelection) selectedMiniAppIds else null,
             autoIncludeDependencies = autoIncludeDependencies,
             includeChats = includeChats,
             includeMedia = includeMedia,
@@ -253,6 +273,9 @@ fun CloudBackupDialog(
                     includeVideos = includeVideos,
                     includeAudio = includeAudio,
                     includeDocs = includeDocs,
+                    includeMiniApps = includeMiniApps,
+                    customMiniAppSelection = customMiniAppSelection,
+                    selectedMiniAppIds = selectedMiniAppIds,
                 ),
             wifiOnly = wifiOnly,
             scheduleFreq = scheduleFreq,
@@ -421,6 +444,7 @@ fun CloudBackupDialog(
                             allWorkflows = allWorkflows,
                             allPreconditions = allPreconditions,
                             allVaultCredentials = allVaultCredentials,
+                            allMiniApps = allMiniApps,
                             includeWorkflows = includeWorkflows,
                             customWorkflowSelection = customWorkflowSelection,
                             selectedWorkflowIds = selectedWorkflowIds,
@@ -441,6 +465,9 @@ fun CloudBackupDialog(
                             includeVideos = includeVideos,
                             includeAudio = includeAudio,
                             includeDocs = includeDocs,
+                            includeMiniApps = includeMiniApps,
+                            customMiniAppSelection = customMiniAppSelection,
+                            selectedMiniAppIds = selectedMiniAppIds,
                             onUpdate = { updated ->
                                 includeWorkflows = updated.includeWorkflows
                                 customWorkflowSelection = updated.customWorkflowSelection
@@ -458,6 +485,9 @@ fun CloudBackupDialog(
                                 includeVideos = updated.includeVideos
                                 includeAudio = updated.includeAudio
                                 includeDocs = updated.includeDocs
+                                includeMiniApps = updated.includeMiniApps
+                                customMiniAppSelection = updated.customMiniAppSelection
+                                selectedMiniAppIds = updated.selectedMiniAppIds
                                 persistOptions()
                             },
                         )
@@ -522,6 +552,7 @@ fun CloudBackupDialog(
             allWorkflows = allWorkflows,
             allPreconditions = allPreconditions,
             allVaultCredentials = allVaultCredentials,
+            allMiniApps = allMiniApps,
             initialPassphrase = "",
             onDismiss = { showLocalExportPicker = false },
             onConfirmExport = { options ->
@@ -595,7 +626,7 @@ private fun CloudBackupRestoreDialogsHost(
                 pendingLocalImportFile.delete()
                 onClearLocalImport()
             },
-            onConfirmRestore = { rw, rp, rc, rch, rm, strategy, pass ->
+            onConfirmRestore = { rw, rp, rc, rch, rm, rma, selectedIds, strategy, pass ->
                 onClearLocalImport()
                 scope.launch {
                     onBusyChange(true)
@@ -611,6 +642,8 @@ private fun CloudBackupRestoreDialogsHost(
                             restoreWorkflows = rw,
                             restorePreconditions = rp,
                             restoreCredentials = rc,
+                            restoreMiniApps = rma,
+                            selectedMiniAppIds = selectedIds,
                         )
                     }.onSuccess { result ->
                         onStatusMessage(formatRestoreResultMessage(result))
@@ -658,7 +691,7 @@ private fun CloudBackupRestoreDialogsHost(
             snap = snap,
             remoteMan = pendingRemoteManifest,
             onDismiss = onClearRemoteRestore,
-            onConfirmRestore = { rw, rp, rc, rch, rm, strategy ->
+            onConfirmRestore = { rw, rp, rc, rch, rm, rma, selectedIds, strategy ->
                 onClearRemoteRestore()
                 scope.launch {
                     onBusyChange(true)
@@ -677,6 +710,8 @@ private fun CloudBackupRestoreDialogsHost(
                             restoreCredentials = rc,
                             restoreChats = rch,
                             restoreMedia = rm,
+                            restoreMiniApps = rma,
+                            selectedMiniAppIds = selectedIds,
                             strategy = strategy,
                         )
                     }.onSuccess { res ->

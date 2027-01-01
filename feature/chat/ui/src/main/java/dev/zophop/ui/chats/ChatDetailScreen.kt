@@ -42,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -115,7 +116,6 @@ import dev.zophop.ui.chats.detail.computeInChatMatchingIndices
 import dev.zophop.ui.chats.detail.formatDetailDateSeparator
 import dev.zophop.ui.chats.detail.parsePayloadCached
 import dev.zophop.ui.chats.detail.prewarmChatBubbleCaches
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -131,14 +131,6 @@ import kotlin.time.Duration.Companion.milliseconds
 
 val LocalAudioPlaybackState = compositionLocalOf { AudioPlaybackState() }
 val LocalAudioPlaybackStateFlow = compositionLocalOf<StateFlow<AudioPlaybackState>?> { null }
-
-private data class PendingAttachmentProcessing(
-    val fileName: String,
-    val processedBytes: Long = 0L,
-    val totalBytes: Long = -1L,
-    val isVideo: Boolean = false,
-    val job: Job? = null,
-)
 
 fun formatDateSeparator(
     epochMillis: Long,
@@ -352,8 +344,10 @@ fun ChatDetailScreen(
     var lastKnownBottomMessageId by remember(chatId) { mutableStateOf<String?>(null) }
     var isEmojiKeyboardOpen by rememberSaveable(chatId) { mutableStateOf(false) }
     val keyboardController = LocalSoftwareKeyboardController.current
-    var replyTargetMessage by remember(chatId) { mutableStateOf<ChatMessageEntity?>(null) }
-    var editingTargetMessage by remember(chatId) { mutableStateOf<ChatMessageEntity?>(null) }
+    val replyTargetMessage by ChatComposerSessionStore.replyTargetFlow(chatId).collectAsState(null)
+    val setReplyTargetMessage: (ChatMessageEntity?) -> Unit = { ChatComposerSessionStore.setReplyTarget(chatId, it) }
+    val editingTargetMessage by ChatComposerSessionStore.editingTargetFlow(chatId).collectAsState(null)
+    val setEditingTargetMessage: (ChatMessageEntity?) -> Unit = { ChatComposerSessionStore.setEditingTarget(chatId, it) }
     val lastQuickBarMessageHolder = remember(chatId) { RefHolder<ChatMessageEntity?>(null) }
     var showEmojiPickerForMessage by remember { mutableStateOf<ChatMessageEntity?>(null) }
     var reactionDetailsForMessage by remember { mutableStateOf<ChatMessageEntity?>(null) }
@@ -362,7 +356,10 @@ fun ChatDetailScreen(
     var viewerUnsupportedMessage by remember { mutableStateOf<Pair<ChatMessageEntity, ChatRichPayload>?>(null) }
     var showAttachmentPicker by remember { mutableStateOf(false) }
     var showImmichPicker by remember { mutableStateOf(false) }
-    var pendingMediaPreview by remember { mutableStateOf<Pair<String, PreparedMediaAttachment>?>(null) }
+    val pendingMediaPreview by ChatComposerSessionStore.pendingMediaFlow(chatId).collectAsState(null)
+    val setPendingMediaPreview: (Pair<String, PreparedMediaAttachment>?) -> Unit = {
+        ChatComposerSessionStore.setPendingMedia(chatId, it)
+    }
     var pendingMultiPhotos by remember { mutableStateOf<List<PreparedMediaAttachment>>(emptyList()) }
     var pendingMultiPhotoUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var preparingMultiPhotoCount by remember { mutableIntStateOf(0) }
@@ -375,12 +372,10 @@ fun ChatDetailScreen(
     var pendingContactSheet by remember { mutableStateOf<ChatRichPayload?>(null) }
     var pendingLocationSheet by remember { mutableStateOf<ChatRichPayload?>(null) }
     var pendingCameraUriAndFile by remember { mutableStateOf<Pair<Uri, File>?>(null) }
-    var processingAttachment by remember(chatId) { mutableStateOf<PendingAttachmentProcessing?>(null) }
+    val processingAttachment by ChatComposerSessionStore.processingFlow(chatId).collectAsState(null)
 
     DisposableEffect(chatId) {
         onDispose {
-            processingAttachment?.job?.cancel()
-            processingAttachment = null
             multiPhotoPrepJob?.cancel()
             multiPhotoPrepJob = null
             runCatching { activeDropPermissions?.release() }
@@ -396,51 +391,12 @@ fun ChatDetailScreen(
             onProgress: (Long, Long) -> Unit,
         ) -> Unit,
     ) -> Unit = { initialName, isVideo, block ->
-        processingAttachment?.job?.cancel()
-        lateinit var activeJob: Job
-        activeJob =
-            coroutineScope.launch(start = CoroutineStart.LAZY) {
-                val onMeta: (String, Long) -> Unit = { name, total ->
-                    coroutineScope.launch(Dispatchers.Main.immediate) {
-                        val current = processingAttachment
-                        if (current?.job === activeJob) {
-                            processingAttachment =
-                                current.copy(
-                                    fileName = name.ifBlank { current.fileName },
-                                    totalBytes = total,
-                                )
-                        }
-                    }
-                }
-                val onProg: (Long, Long) -> Unit = { copied, total ->
-                    coroutineScope.launch(Dispatchers.Main.immediate) {
-                        val current = processingAttachment
-                        if (current?.job === activeJob) {
-                            processingAttachment =
-                                current.copy(
-                                    processedBytes = copied,
-                                    totalBytes = if (total > 0L) total else current.totalBytes,
-                                )
-                        }
-                    }
-                }
-                try {
-                    block(onMeta, onProg)
-                } finally {
-                    if (processingAttachment?.job === activeJob) {
-                        processingAttachment = null
-                    }
-                }
-            }
-        processingAttachment =
-            PendingAttachmentProcessing(
-                fileName = initialName,
-                processedBytes = 0L,
-                totalBytes = -1L,
-                isVideo = isVideo,
-                job = activeJob,
-            )
-        activeJob.start()
+        ChatComposerSessionStore.startAttachmentPrep(
+            chatId = chatId,
+            initialName = initialName,
+            isVideo = isVideo,
+            block = block,
+        )
     }
 
     val audioRecorder = remember(chatId, context) { ChatAudioRecorder(context, coroutineScope) }
@@ -570,7 +526,7 @@ fun ChatDetailScreen(
         when (res) {
             is AttachmentPrepResult.Success -> {
                 val replyMsg = replyTargetMessage
-                replyTargetMessage = null
+                setReplyTargetMessage(null)
 
                 val optimisticMsg =
                     ChatMessageEntity(
@@ -787,7 +743,7 @@ fun ChatDetailScreen(
                                 )
                         ) {
                             is AttachmentPrepResult.Success ->
-                                pendingMediaPreview = ChatMessageType.VIDEO to res.value
+                                setPendingMediaPreview(ChatMessageType.VIDEO to res.value)
                             is AttachmentPrepResult.Failure ->
                                 if (res.isPermissionError) {
                                     permissionControllerRef?.onCameraPermissionDenied(res.reason)
@@ -854,7 +810,7 @@ fun ChatDetailScreen(
                             )
                     ) {
                         is AttachmentPrepResult.Success ->
-                            pendingMediaPreview = ChatMessageType.FILE to res.value
+                            setPendingMediaPreview(ChatMessageType.FILE to res.value)
                         is AttachmentPrepResult.Failure ->
                             if (res.isPermissionError) {
                                 permissionControllerRef?.onFileAccessDenied(res.reason)
@@ -1321,7 +1277,7 @@ fun ChatDetailScreen(
                                                 )
                                         ) {
                                             is AttachmentPrepResult.Success ->
-                                                pendingMediaPreview = ChatMessageType.VIDEO to res.value
+                                                setPendingMediaPreview(ChatMessageType.VIDEO to res.value)
                                             is AttachmentPrepResult.Failure ->
                                                 Toast.makeText(context, res.reason, Toast.LENGTH_SHORT).show()
                                         }
@@ -1343,7 +1299,7 @@ fun ChatDetailScreen(
                                                 )
                                         ) {
                                             is AttachmentPrepResult.Success ->
-                                                pendingMediaPreview = ChatMessageType.FILE to res.value
+                                                setPendingMediaPreview(ChatMessageType.FILE to res.value)
                                             is AttachmentPrepResult.Failure ->
                                                 Toast.makeText(context, res.reason, Toast.LENGTH_SHORT).show()
                                         }
@@ -1437,8 +1393,8 @@ fun ChatDetailScreen(
                         onEditMessage =
                             if (canSendAnyMessage && onEditMessage != null) {
                                 { msg ->
-                                    replyTargetMessage = null
-                                    editingTargetMessage = msg
+                                    setReplyTargetMessage(null)
+                                    setEditingTargetMessage(msg)
                                     selectedMessageIds = emptySet()
                                 }
                             } else {
@@ -1451,8 +1407,8 @@ fun ChatDetailScreen(
                         onReplyMessage =
                             if (canSendAnyMessage) {
                                 { msg ->
-                                    editingTargetMessage = null
-                                    replyTargetMessage = msg
+                                    setEditingTargetMessage(null)
+                                    setReplyTargetMessage(msg)
                                     selectedMessageIds = emptySet()
                                 }
                             } else {
@@ -1545,7 +1501,7 @@ fun ChatDetailScreen(
                             } else {
                                 ids.forEach(onDeleteMessage)
                                 if (replyTargetMessage?.id in ids) {
-                                    replyTargetMessage = null
+                                    setReplyTargetMessage(null)
                                 }
                                 selectedMessageIds = emptySet()
                             }
@@ -1573,8 +1529,8 @@ fun ChatDetailScreen(
                         val sendPendingMedia: (String, String, PreparedMediaAttachment) -> Unit =
                             { msgType, caption, attachment ->
                                 val replyMsg = replyTargetMessage
-                                replyTargetMessage = null
-                                pendingMediaPreview = null
+                                setReplyTargetMessage(null)
+                                setPendingMediaPreview(null)
                                 val optimisticMsg =
                                     ChatMessageEntity(
                                         id = attachment.payload.mediaId.ifBlank { "opt_${UUID.randomUUID()}" },
@@ -1622,8 +1578,7 @@ fun ChatDetailScreen(
                                     progress = progress,
                                     isIndeterminate = progress == null,
                                     onCancel = {
-                                        processingAttachment?.job?.cancel()
-                                        processingAttachment = null
+                                        ChatComposerSessionStore.cancelAttachmentPrep(chatId)
                                     },
                                 )
                             }
@@ -1634,7 +1589,7 @@ fun ChatDetailScreen(
                                         messageType = msgType,
                                         attachment = attachment,
                                         onSend = { sendPendingMedia(msgType, "", attachment) },
-                                        onDismiss = { pendingMediaPreview = null },
+                                        onDismiss = { setPendingMediaPreview(null) },
                                     )
                                 }
                             }
@@ -1654,8 +1609,8 @@ fun ChatDetailScreen(
                                 audioPlayerController = audioPlayerController,
                                 keyboardController = keyboardController,
                                 onSendTypingSignal = onSendTypingSignal,
-                                onDismissReply = { replyTargetMessage = null },
-                                onDismissEdit = { editingTargetMessage = null },
+                                onDismissReply = { setReplyTargetMessage(null) },
+                                onDismissEdit = { setEditingTargetMessage(null) },
                                 onConfirmEdit = { editingMsg, newBody ->
                                     onEditMessage?.invoke(editingMsg.id, newBody)
                                 },
@@ -1673,7 +1628,7 @@ fun ChatDetailScreen(
                                                     attachment: PreparedMediaAttachment,
                                                 ) {
                                                     val replyMsg = replyTargetMessage
-                                                    replyTargetMessage = null
+                                                    setReplyTargetMessage(null)
                                                     val optimisticMsg =
                                                         ChatMessageEntity(
                                                             id =
@@ -1734,7 +1689,7 @@ fun ChatDetailScreen(
                                                                     if (fromKeyboard) {
                                                                         dispatchDirectMedia(ChatMessageType.VIDEO, res.value)
                                                                     } else {
-                                                                        pendingMediaPreview = ChatMessageType.VIDEO to res.value
+                                                                        setPendingMediaPreview(ChatMessageType.VIDEO to res.value)
                                                                     }
                                                                 is AttachmentPrepResult.Failure ->
                                                                     Toast
@@ -1769,8 +1724,9 @@ fun ChatDetailScreen(
                                                                         if (fromKeyboard) {
                                                                             dispatchDirectMedia(ChatMessageType.FILE, fileRes.value)
                                                                         } else {
-                                                                            pendingMediaPreview =
-                                                                                ChatMessageType.FILE to fileRes.value
+                                                                            setPendingMediaPreview(
+                                                                                ChatMessageType.FILE to fileRes.value,
+                                                                            )
                                                                         }
                                                                     is AttachmentPrepResult.Failure ->
                                                                         Toast
@@ -1803,8 +1759,9 @@ fun ChatDetailScreen(
                                                                     if (fromKeyboard) {
                                                                         dispatchDirectMedia(ChatMessageType.FILE, fileRes.value)
                                                                     } else {
-                                                                        pendingMediaPreview =
-                                                                            ChatMessageType.FILE to fileRes.value
+                                                                        setPendingMediaPreview(
+                                                                            ChatMessageType.FILE to fileRes.value,
+                                                                        )
                                                                     }
                                                                 is AttachmentPrepResult.Failure ->
                                                                     Toast
@@ -2005,7 +1962,7 @@ fun ChatDetailScreen(
                         onClearTextSelection = { textSelectionMessageId = null },
                         onSwipeReply =
                             if (canSendAnyMessage) {
-                                { msg -> if (!msg.isDeleted) replyTargetMessage = msg }
+                                { msg -> if (!msg.isDeleted) setReplyTargetMessage(msg) }
                             } else {
                                 null
                             },
@@ -2134,7 +2091,7 @@ fun ChatDetailScreen(
                                 onReply =
                                     if (canSendAnyMessage) {
                                         {
-                                            replyTargetMessage = singleMsg
+                                            setReplyTargetMessage(singleMsg)
                                             selectedMessageIds = emptySet()
                                         }
                                     } else {
@@ -2232,7 +2189,6 @@ fun ChatDetailScreen(
                 viewerPdfMessage = viewerPdfMessage,
                 viewerUnsupportedMessage = viewerUnsupportedMessage,
                 showAttachmentPicker = showAttachmentPicker && onSendRichMessage != null,
-                pendingMediaPreview = pendingMediaPreview,
                 pendingMultiPhotos = pendingMultiPhotos,
                 preparingMultiPhotoCount = preparingMultiPhotoCount,
                 pendingMultiPhotoCaption = pendingMultiPhotoCaption,
@@ -2308,7 +2264,7 @@ fun ChatDetailScreen(
                     onSendRichMessage?.let { sendRich ->
                         { appId, cardType, title, payloadJson ->
                             val replyMsg = replyTargetMessage
-                            replyTargetMessage = null
+                            setReplyTargetMessage(null)
                             sendRich(
                                 dev.zophop.data.ChatMessageType.MINI_APP_CARD,
                                 title,
@@ -2323,32 +2279,6 @@ fun ChatDetailScreen(
                         }
                     },
                 onDismissAttachmentPicker = { showAttachmentPicker = false },
-                onSendMedia = { msgType, caption, attachment ->
-                    val replyMsg = replyTargetMessage
-                    replyTargetMessage = null
-                    pendingMediaPreview = null
-                    val optimisticMsg =
-                        ChatMessageEntity(
-                            id = attachment.payload.mediaId.ifBlank { "opt_${UUID.randomUUID()}" },
-                            chatId = chatId,
-                            chatTitle = chatTitle,
-                            sender = "You",
-                            body = caption,
-                            messageType = msgType,
-                            payloadJson = ChatRichContentCodec.encodePayload(attachment.payload),
-                            direction = ChatDirection.OUTGOING,
-                            deliveryStatus = ChatDeliveryStatus.PENDING,
-                            timestamp = System.currentTimeMillis(),
-                            isRead = true,
-                            replyToMessageId = replyMsg?.id.orEmpty(),
-                            replyToSender = replyMsg?.sender.orEmpty(),
-                            replyToPreview = replyMsg?.let { ChatRichContentFormatter.formatReplyPreview(it) }.orEmpty(),
-                        )
-                    optimisticPendingMessages = optimisticPendingMessages + optimisticMsg
-                    coroutineScope.launch { listState.scrollToItem(0) }
-                    onSendRichMessage?.invoke(msgType, caption, attachment.payload, attachment.mediaBytes, replyMsg)
-                },
-                onDismissMediaPreview = { pendingMediaPreview = null },
                 onRemoveMultiPhotoAt = { idx ->
                     pendingMultiPhotos = pendingMultiPhotos.filterIndexed { i, _ -> i != idx }
                     if (idx in pendingMultiPhotoUris.indices) {
@@ -2368,7 +2298,7 @@ fun ChatDetailScreen(
                     pendingMultiPhotoHd = false
                     runCatching { activeDropPermissions?.release() }
                     activeDropPermissions = null
-                    replyTargetMessage = null
+                    setReplyTargetMessage(null)
                     if (toSend.isNotEmpty()) {
                         val albumId = if (toSend.size > 1) UUID.randomUUID().toString() else ""
                         val optimisticMsgs =
@@ -2429,7 +2359,7 @@ fun ChatDetailScreen(
                 },
                 onSendContact = { finalContact ->
                     val replyMsg = replyTargetMessage
-                    replyTargetMessage = null
+                    setReplyTargetMessage(null)
                     pendingContactSheet = null
                     onSendRichMessage?.invoke(ChatMessageType.CONTACT, "", finalContact, null, replyMsg)
                 },
@@ -2437,14 +2367,14 @@ fun ChatDetailScreen(
                 onRefreshLocation = { permissionController.requestLocation() },
                 onSendLocation = { finalLocation, caption ->
                     val replyMsg = replyTargetMessage
-                    replyTargetMessage = null
+                    setReplyTargetMessage(null)
                     pendingLocationSheet = null
                     onSendRichMessage?.invoke(ChatMessageType.LOCATION, caption, finalLocation, null, replyMsg)
                 },
                 onStartLiveLocation =
                     if (connectedDevice != null && (onStartTimedLiveLocation != null || onSetAlwaysLiveLocation != null)) {
                         { durationMs, isAlways, isApproximate ->
-                            replyTargetMessage = null
+                            setReplyTargetMessage(null)
                             pendingLocationSheet = null
                             pendingLiveShareRequest = Triple(durationMs, isAlways, isApproximate)
                             if (isAlways) {
@@ -2554,7 +2484,7 @@ fun ChatDetailScreen(
                                             )
                                     ) {
                                         is AttachmentPrepResult.Success ->
-                                            pendingMediaPreview = ChatMessageType.VIDEO to res.value
+                                            setPendingMediaPreview(ChatMessageType.VIDEO to res.value)
                                         is AttachmentPrepResult.Failure ->
                                             Toast.makeText(context, res.reason, Toast.LENGTH_SHORT).show()
                                     }
@@ -2568,7 +2498,7 @@ fun ChatDetailScreen(
                                             )
                                     ) {
                                         is AttachmentPrepResult.Success ->
-                                            pendingMediaPreview = ChatMessageType.PHOTO to res.value
+                                            setPendingMediaPreview(ChatMessageType.PHOTO to res.value)
                                         is AttachmentPrepResult.Failure ->
                                             Toast.makeText(context, res.reason, Toast.LENGTH_SHORT).show()
                                     }
@@ -2712,7 +2642,7 @@ fun ChatDetailScreen(
                                         }
                                     }
                                     if (sentAny) {
-                                        replyTargetMessage = null
+                                        setReplyTargetMessage(null)
                                         coroutineScope.launch { listState.scrollToItem(0) }
                                     }
                                 }
@@ -2763,7 +2693,7 @@ fun ChatDetailScreen(
                     }
                 }
                 if (replyTargetMessage?.id in ids) {
-                    replyTargetMessage = null
+                    setReplyTargetMessage(null)
                 }
                 selectedMessageIds = emptySet()
             },
@@ -2778,7 +2708,7 @@ fun ChatDetailScreen(
                     }
                 }
                 if (replyTargetMessage?.id in ids) {
-                    replyTargetMessage = null
+                    setReplyTargetMessage(null)
                 }
                 selectedMessageIds = emptySet()
             },

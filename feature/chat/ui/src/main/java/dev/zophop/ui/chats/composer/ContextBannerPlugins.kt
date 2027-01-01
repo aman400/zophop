@@ -197,7 +197,7 @@ internal data class ProcessingContextBanner(
     val status: ComposerProcessingStatus,
 ) : ComposerContextBanner {
     override val id: String = "processing"
-    override val slotKey: String = "processing:${status.label}"
+    override val slotKey: String = "processing"
 
     @Composable
     override fun Content(

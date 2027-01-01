@@ -76,8 +76,16 @@ import java.io.File
 import java.util.Locale
 
 internal fun formatRestoreResultMessage(res: dev.zophop.feature.backup.ImportResult): String =
-    "Restored ${res.importedWorkflowsCount} workflows, ${res.importedCredentialsCount} credentials, " +
-        "${res.importedPreconditionsCount} preconditions, ${res.importedMessagesCount} messages, ${res.importedMediaCount} media"
+    buildString {
+        append("Restored ${res.importedWorkflowsCount} workflows, ${res.importedCredentialsCount} credentials, ")
+        append("${res.importedPreconditionsCount} preconditions, ${res.importedMessagesCount} messages, ${res.importedMediaCount} media")
+        if (res.importedMiniAppSectionsCount > 0) {
+            append(", ${res.importedMiniAppSectionsCount} mini app(s)")
+        }
+        if (res.warnings.isNotEmpty()) {
+            append("\nWarnings: ${res.warnings.joinToString(" • ")}")
+        }
+    }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -715,6 +723,8 @@ internal fun LocalRestoreDialogHost(
         restoreCredentials: Boolean,
         restoreChats: Boolean,
         restoreMedia: Boolean,
+        restoreMiniApps: Boolean,
+        selectedMiniAppIds: Set<String>?,
         strategy: ImportConflictStrategy,
         passphrase: String,
     ) -> Unit,
@@ -725,12 +735,18 @@ internal fun LocalRestoreDialogHost(
             localManifest.workflowsCount == 0 &&
             localManifest.preconditionsCount == 0 &&
             localManifest.credentialsCount == 0
+    val miniAppSummary =
+        if (localManifest.includesMiniApps && localManifest.miniAppCount > 0) {
+            ", ${localManifest.miniAppCount} mini app(s)"
+        } else {
+            ""
+        }
     val summaryText =
         if (hasLegacyUnknownConfig) {
-            "Config included (unlock to read items), ${localManifest.messagesCount} messages, ${localManifest.mediaCount} media"
+            "Config included (unlock to read items), ${localManifest.messagesCount} messages, ${localManifest.mediaCount} media$miniAppSummary"
         } else {
             "${localManifest.workflowsCount} workflows, ${localManifest.preconditionsCount} preconditions, " +
-                "${localManifest.credentialsCount} credentials, ${localManifest.messagesCount} messages, ${localManifest.mediaCount} media"
+                "${localManifest.credentialsCount} credentials, ${localManifest.messagesCount} messages, ${localManifest.mediaCount} media$miniAppSummary"
         }
     RestoreOptionsDialog(
         title = "Restore Local Archive",
@@ -742,11 +758,14 @@ internal fun LocalRestoreDialogHost(
         hasCredentials = hasLegacyUnknownConfig || (localManifest.includesConfig && localManifest.credentialsCount > 0),
         hasChats = localManifest.includesChats && localManifest.messagesCount > 0,
         hasMedia = localManifest.includesMedia && localManifest.mediaCount > 0,
+        hasMiniApps = localManifest.includesMiniApps && localManifest.miniAppCount > 0,
         workflowsCount = if (hasLegacyUnknownConfig) null else localManifest.workflowsCount.takeIf { localManifest.includesConfig },
         preconditionsCount = if (hasLegacyUnknownConfig) null else localManifest.preconditionsCount.takeIf { localManifest.includesConfig },
         credentialsCount = if (hasLegacyUnknownConfig) null else localManifest.credentialsCount.takeIf { localManifest.includesConfig },
         messagesCount = localManifest.messagesCount.takeIf { localManifest.includesChats },
         mediaCount = localManifest.mediaCount.takeIf { localManifest.includesMedia },
+        miniAppsCount = localManifest.miniAppCount.takeIf { localManifest.includesMiniApps },
+        miniAppIds = localManifest.miniAppIds,
         onDismiss = onDismiss,
         onConfirmRestore = onConfirmRestore,
     )
@@ -763,6 +782,8 @@ internal fun RemoteRestoreDialogHost(
         restoreCredentials: Boolean,
         restoreChats: Boolean,
         restoreMedia: Boolean,
+        restoreMiniApps: Boolean,
+        selectedMiniAppIds: Set<String>?,
         strategy: ImportConflictStrategy,
     ) -> Unit,
 ) {
@@ -779,14 +800,17 @@ internal fun RemoteRestoreDialogHost(
         hasCredentials = configAvailable || (remoteMan?.includesConfig == true && remoteMan.credentialsCount > 0),
         hasChats = remoteMan == null || (remoteMan.includesChats && remoteMan.messagesCount > 0),
         hasMedia = remoteMan == null || (remoteMan.includesMedia && remoteMan.mediaCount > 0),
+        hasMiniApps = remoteMan?.includesMiniApps == true && remoteMan.miniAppCount > 0,
         workflowsCount = if (remoteHasLegacyConfig) null else remoteMan?.workflowsCount?.takeIf { remoteMan.includesConfig },
         preconditionsCount = if (remoteHasLegacyConfig) null else remoteMan?.preconditionsCount?.takeIf { remoteMan.includesConfig },
         credentialsCount = if (remoteHasLegacyConfig) null else remoteMan?.credentialsCount?.takeIf { remoteMan.includesConfig },
         messagesCount = remoteMan?.messagesCount?.takeIf { remoteMan.includesChats } ?: snap.messageCount,
         mediaCount = remoteMan?.mediaCount?.takeIf { remoteMan.includesMedia } ?: snap.mediaCount,
+        miniAppsCount = remoteMan?.miniAppCount?.takeIf { remoteMan.includesMiniApps },
+        miniAppIds = remoteMan?.miniAppIds.orEmpty(),
         onDismiss = onDismiss,
-        onConfirmRestore = { rw, rp, rc, rch, rm, strategy, _ ->
-            onConfirmRestore(rw, rp, rc, rch, rm, strategy)
+        onConfirmRestore = { rw, rp, rc, rch, rm, rma, selectedIds, strategy, _ ->
+            onConfirmRestore(rw, rp, rc, rch, rm, rma, selectedIds, strategy)
         },
     )
 }
@@ -806,16 +830,23 @@ internal fun buildRemoteRestoreSummary(
     snap: CloudSnapshotRecord,
     remoteMan: CloudSnapshotManifest?,
     remoteHasLegacyConfig: Boolean,
-): String =
-    when {
+): String {
+    val miniAppPart =
+        if (remoteMan?.includesMiniApps == true && remoteMan.miniAppCount > 0) {
+            ", ${remoteMan.miniAppCount} mini app(s)"
+        } else {
+            ""
+        }
+    return when {
         remoteMan == null ->
             "Snapshot from ${DateUtils.getRelativeTimeSpanString(snapshotCreatedAtMs(snap.createdAt))} (${snap.messageCount} messages, ${snap.mediaCount} media)"
         remoteHasLegacyConfig ->
-            "Config included, ${remoteMan.messagesCount} messages, ${remoteMan.mediaCount} media"
+            "Config included, ${remoteMan.messagesCount} messages, ${remoteMan.mediaCount} media$miniAppPart"
         else ->
             "${remoteMan.workflowsCount} workflows, ${remoteMan.preconditionsCount} preconditions, " +
-                "${remoteMan.credentialsCount} credentials, ${remoteMan.messagesCount} messages, ${remoteMan.mediaCount} media"
+                "${remoteMan.credentialsCount} credentials, ${remoteMan.messagesCount} messages, ${remoteMan.mediaCount} media$miniAppPart"
     }
+}
 
 internal data class LocalExportOutcome(
     val exportedAtMs: Long,
@@ -877,6 +908,8 @@ internal suspend fun restoreRemoteCloudSnapshot(
     restoreCredentials: Boolean,
     restoreChats: Boolean,
     restoreMedia: Boolean,
+    restoreMiniApps: Boolean = true,
+    selectedMiniAppIds: Set<String>? = null,
     strategy: ImportConflictStrategy,
 ): dev.zophop.feature.backup.ImportResult {
     val brk = Base64.decode(DatabaseEncryption.decrypt(prefs.getString(CloudBackupPrefs.KEY_CACHED_BRK_ENC, "").orEmpty()), Base64.NO_WRAP)
@@ -897,6 +930,8 @@ internal suspend fun restoreRemoteCloudSnapshot(
                 restoreWorkflows = restoreWorkflows,
                 restorePreconditions = restorePreconditions,
                 restoreCredentials = restoreCredentials,
+                restoreMiniApps = restoreMiniApps,
+                selectedMiniAppIds = selectedMiniAppIds,
             )
         }
     } finally {

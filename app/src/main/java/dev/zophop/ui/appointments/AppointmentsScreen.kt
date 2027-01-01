@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
@@ -87,6 +88,7 @@ fun AppointmentsScreen(
     var reschedulingRecord by remember { mutableStateOf<AppointmentRecord?>(null) }
     var detailsRecord by remember { mutableStateOf<AppointmentRecord?>(null) }
     var pendingRsvpConfirm by remember { mutableStateOf<Pair<AppointmentRecord, EventConfirmAction>?>(null) }
+    var showDesktopPermissions by remember { mutableStateOf(false) }
 
     val targetStatus =
         when (selectedTab) {
@@ -115,6 +117,11 @@ fun AppointmentsScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { showDesktopPermissions = true }) {
+                        Icon(Icons.Default.Computer, contentDescription = "Desktop Permissions")
                     }
                 },
             )
@@ -298,6 +305,14 @@ fun AppointmentsScreen(
                 }
             },
             onDismiss = { reschedulingRecord = null },
+        )
+    }
+
+    if (showDesktopPermissions) {
+        dev.zophop.ui.p2p.MiniAppCompanionPermissionsSheet(
+            appId = AppointmentsMiniAppPlugin.APP_ID,
+            appDisplayName = "Events",
+            onDismiss = { showDesktopPermissions = false },
         )
     }
 }

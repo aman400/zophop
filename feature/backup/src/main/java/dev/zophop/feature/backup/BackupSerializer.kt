@@ -262,6 +262,7 @@ object BackupSerializer {
                 workflows = normalizedWorkflows,
                 credentials = bundle.credentials,
                 preconditions = normalizedPreconditions,
+                miniAppSections = bundle.miniAppSections,
             )
         return ParsedBackupData(
             workflows = normalizedWorkflows,
@@ -296,6 +297,17 @@ object BackupSerializer {
         val preconditions =
             (obj.optJsonArray("preconditions") ?: JsonArray(emptyList()))
                 .mapNotNull { (it as? JsonObject)?.let { o -> parsePreconditionEntity(o, unknownPrecTypes, warnings) } }
+        val miniAppSections =
+            obj.optJsonObject("miniAppSections")?.entries?.mapNotNull { (appId, elem) ->
+                val secObj = elem as? JsonObject ?: return@mapNotNull null
+                appId to
+                    MiniAppBackupPayload(
+                        schemaVersion = secObj.optInt("schemaVersion", 1),
+                        payloadJson = secObj.optString("payloadJson", ""),
+                        itemCount = secObj.optInt("itemCount", 0),
+                        displayName = secObj.optString("displayName", ""),
+                    )
+            }?.toMap().orEmpty()
 
         val hasEncrypted =
             bundleHasEncryptedItems(
@@ -304,6 +316,7 @@ object BackupSerializer {
                 workflows = workflows,
                 credentials = credentials,
                 preconditions = preconditions,
+                miniAppSections = miniAppSections,
             )
         return ParsedBackupData(
             workflows = workflows,
@@ -315,6 +328,7 @@ object BackupSerializer {
             warnings = warnings.distinct(),
             unknownPreconditionTypes = unknownPrecTypes,
             skippedPreconditionsCount = skippedCounter[0],
+            miniAppSections = miniAppSections,
         )
     }
 
@@ -332,6 +346,7 @@ object BackupSerializer {
         workflows: List<Workflow>,
         credentials: List<Credential>,
         preconditions: List<PreconditionEntity>,
+        miniAppSections: Map<String, MiniAppBackupPayload> = emptyMap(),
     ): Boolean {
         val credsEncrypted =
             credentials.any { it.dataMap.values.any { v -> PasswordBasedEncryption.isEncryptedWithPassword(v) } }
@@ -341,7 +356,9 @@ object BackupSerializer {
                 PasswordBasedEncryption.containsEncryptedPasswordPayload(it.headers) ||
                     PasswordBasedEncryption.containsEncryptedPasswordPayload(it.pipelineJson)
             }
-        return isEncryptedFlag || verificationToken != null || credsEncrypted || wfEncrypted || precEncrypted
+        val miniAppsEncrypted =
+            miniAppSections.values.any { PasswordBasedEncryption.isEncryptedWithPassword(it.payloadJson) }
+        return isEncryptedFlag || verificationToken != null || credsEncrypted || wfEncrypted || precEncrypted || miniAppsEncrypted
     }
 
     private fun parseJsonArray(
@@ -458,6 +475,11 @@ object BackupSerializer {
             preconditions = decryptedPreconditions,
             isEncrypted = false,
             verificationToken = null,
+            suggestP2pIdentity = parsed.suggestP2pIdentity,
+            schemaVersion = parsed.schemaVersion,
+            warnings = parsed.warnings,
+            unknownPreconditionTypes = parsed.unknownPreconditionTypes,
+            skippedPreconditionsCount = parsed.skippedPreconditionsCount,
             miniAppSections = decryptedMiniAppSections,
         )
     }

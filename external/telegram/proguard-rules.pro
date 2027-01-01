@@ -33,7 +33,7 @@
 -keepclasseswithmembers @kotlinx.serialization.Serializable class dev.zophop.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
--keepattributes *Annotation*, InnerClasses
+-keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
 -dontnote kotlinx.serialization.AnnotationsKt
 -dontwarn com.google.errorprone.annotations.**
 -dontwarn javax.annotation.**

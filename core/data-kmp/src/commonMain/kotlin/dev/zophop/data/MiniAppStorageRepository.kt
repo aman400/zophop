@@ -66,6 +66,11 @@ class MiniAppStorageRepository(
         if (prefix.isEmpty()) {
             dao.listKeys(appId)
         } else {
-            dao.listKeysWithPrefix(appId, prefix)
+            val escapedPrefix =
+                prefix
+                    .replace("\\", "\\\\")
+                    .replace("%", "\\%")
+                    .replace("_", "\\_")
+            dao.listKeysWithPrefix(appId, escapedPrefix)
         }
 }

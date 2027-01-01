@@ -210,11 +210,14 @@ class DesktopAppContainer(
                 soundEnabledProvider = { settingsRepository.getSettings().enableInChatSounds },
             )
 
+        CompanionCapability.ensureCoreRegistered()
         BuiltInPluginRegistry.registerModule(P2pPluginModule)
         BuiltInPluginRegistry.registerModule(NtfyPluginModule)
         BuiltInPluginRegistry.registerModule(GotifyPluginModule)
         BuiltInPluginRegistry.registerModule(ImmichPluginModule)
         dev.zophop.plugin.api.miniapp.MiniAppRegistry.register(dev.zophop.plugin.immich.ImmichMiniAppPlugin)
+        val immichEnabled = isDesktopMiniAppPersistedEnabled(dev.zophop.plugin.immich.ImmichMiniAppPlugin.APP_ID, defaultEnabled = true)
+        dev.zophop.plugin.api.miniapp.MiniAppRegistry.setEnabled(dev.zophop.plugin.immich.ImmichMiniAppPlugin.APP_ID, immichEnabled)
         initializeDesktopAppointmentsMiniApp()
         initializeDesktopPeriodsMiniApp()
 
@@ -687,6 +690,35 @@ class DesktopAppContainer(
         }
     }
 
+    lateinit var appointmentsRepository: dev.zophop.plugin.appointments.AppointmentRepository
+        private set
+
+    private fun isDesktopMiniAppPersistedEnabled(
+        appId: String,
+        defaultEnabled: Boolean,
+    ): Boolean =
+        runCatching {
+            val prefs = java.util.prefs.Preferences.userRoot().node("dev/zophop/miniapps")
+            val key = if (appId == dev.zophop.plugin.periods.PeriodsMiniAppPlugin.APP_ID) "periods_enabled" else "${appId}_enabled"
+            prefs.getBoolean(key, defaultEnabled)
+        }.getOrDefault(defaultEnabled)
+
+    fun setDesktopMiniAppEnabled(
+        appId: String,
+        enabled: Boolean,
+    ) {
+        if (appId == dev.zophop.plugin.periods.PeriodsMiniAppPlugin.APP_ID) {
+            setDesktopPeriodsEnabled(enabled)
+            return
+        }
+        dev.zophop.plugin.api.miniapp.MiniAppRegistry.setEnabled(appId, enabled)
+        runCatching {
+            val prefs = java.util.prefs.Preferences.userRoot().node("dev/zophop/miniapps")
+            prefs.putBoolean("${appId}_enabled", enabled)
+            prefs.flush()
+        }
+    }
+
     private fun initializeDesktopAppointmentsMiniApp() {
         val storageRepo = dev.zophop.data.MiniAppStorageRepository(database.miniAppStorageDao())
         val storage =
@@ -695,6 +727,7 @@ class DesktopAppContainer(
                 repository = storageRepo,
             )
         val appointmentRepo = dev.zophop.plugin.appointments.AppointmentRepository(storage = storage)
+        appointmentsRepository = appointmentRepo
         val scheduler =
             dev.zophop.desktop.appointments.DesktopAppointmentReminderScheduler(
                 notificationManager = notificationManager,
@@ -782,6 +815,15 @@ class DesktopAppContainer(
         dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin.activeRepository = appointmentRepo
         dev.zophop.plugin.api.miniapp.MiniAppRegistry.register(
             dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin,
+        )
+        val appointmentsEnabled =
+            isDesktopMiniAppPersistedEnabled(
+                dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin.APP_ID,
+                defaultEnabled = true,
+            )
+        dev.zophop.plugin.api.miniapp.MiniAppRegistry.setEnabled(
+            dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin.APP_ID,
+            appointmentsEnabled,
         )
         dev.zophop.core.ui.miniapp.MiniAppUiRegistry.registerCardRenderer(
             dev.zophop.desktop.appointments.DesktopAppointmentCardRenderer(appointmentRepo),

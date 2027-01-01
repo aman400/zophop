@@ -75,6 +75,25 @@ class AppointmentRepository(
         }
     }
 
+    /**
+     * Reloads appointment state from [storage] after a backup restore and refreshes reminders.
+     */
+    suspend fun rehydrateFromStorage() {
+        mutex.withLock {
+            hydrated = false
+        }
+        hydrateIfNeeded()
+        val now = nowMs()
+        _records.value.forEach { record ->
+            val trigger = record.effectiveReminderTriggerAtMs(now)
+            if (record.status == AppointmentStatus.UPCOMING && !record.reminderDismissed && trigger != null && trigger > now) {
+                reminderHook.onSchedule(record)
+            } else {
+                reminderHook.onCancel(record.id)
+            }
+        }
+    }
+
     suspend fun getById(id: String): AppointmentRecord? {
         hydrateIfNeeded()
         return _records.value.firstOrNull { it.id == id }

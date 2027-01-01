@@ -19,6 +19,7 @@ object MiniAppRegistry {
 
     fun register(plugin: MiniAppPlugin) {
         pluginsById = pluginsById + (plugin.appId to plugin)
+        CompanionPermissionRegistry.registerPermissions(plugin.companionPermissions())
     }
 
     fun unregister(appId: String) {
@@ -50,6 +51,17 @@ object MiniAppRegistry {
 
     fun getBackupInterceptors(): List<BackupSectionInterceptor> =
         getEnabledPlugins().mapNotNull { it.backupInterceptor() }
+
+    /**
+     * Returns backup interceptors for all registered plugins regardless of enabled state.
+     * Used on restore (e.g., fresh-device restore for opt-in apps like Cycle Tracker) and
+     * for inspecting all backup-capable apps in backup settings.
+     */
+    fun getAllBackupInterceptors(): List<BackupSectionInterceptor> =
+        getAllPlugins().mapNotNull { it.backupInterceptor() }
+
+    fun getBackupInterceptor(appId: String): BackupSectionInterceptor? =
+        pluginsById[appId]?.backupInterceptor()
 
     /**
      * Returns only P2P envelope interceptors from enabled plugins where `isLocalOnly == false`.

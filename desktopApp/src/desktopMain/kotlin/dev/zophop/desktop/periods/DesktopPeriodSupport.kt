@@ -293,7 +293,7 @@ class DesktopPeriodCardRenderer : ChatMiniAppCardRenderer {
                         }
                         DesktopSharedCycleCalendarGrid(payload = payload, todayDay = today)
                         Text(
-                            "Scope: ${PartnerShareScope.displayLabel(payload.shareScope)}. Private notes, symptoms, moods, BBT, LH tests, intimacy, and pregnancy tests are never shared.",
+                            "Scope: ${PartnerShareScope.displayLabel(payload.shareScope)}. Private notes, symptoms, moods, morning temp, ovulation tests, intimacy, and pregnancy tests are never shared.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

@@ -2,6 +2,7 @@ package dev.zophop.plugin.immich
 
 import dev.zophop.domain.model.CredentialType
 import dev.zophop.plugin.api.CredentialSpec
+import dev.zophop.plugin.api.miniapp.CompanionPermissionSpec
 import dev.zophop.plugin.api.miniapp.MiniAppBackupPolicy
 import dev.zophop.plugin.api.miniapp.MiniAppPermission
 import dev.zophop.plugin.api.miniapp.MiniAppPlugin
@@ -14,6 +15,8 @@ import dev.zophop.plugin.api.miniapp.MiniAppResourceHints
  */
 object ImmichMiniAppPlugin : MiniAppPlugin {
     const val APP_ID = "dev.zophop.miniapp.immich"
+    const val CAP_IMMICH_BROWSE = "IMMICH_BROWSE"
+    const val CAP_IMMICH_PUSH = "IMMICH_PUSH"
 
     override val appId: String = APP_ID
     override val displayName: String = "Immich"
@@ -42,4 +45,30 @@ object ImmichMiniAppPlugin : MiniAppPlugin {
         )
 
     override fun credentialSpecs(): List<CredentialSpec> = ImmichPluginModule.getCredentialSpecs()
+
+    override fun companionPermissions(): List<CompanionPermissionSpec> =
+        listOf(
+            CompanionPermissionSpec(
+                key = CAP_IMMICH_BROWSE,
+                title = "Browse & Attach Immich",
+                description = "View Immich extension, browse gallery, and attach media to chats",
+                groupId = "miniapp_immich",
+                groupTitle = "Immich",
+                iconKey = "photo_library",
+                defaultGranted = true,
+                appId = APP_ID,
+                groupOrder = 70,
+            ),
+            CompanionPermissionSpec(
+                key = CAP_IMMICH_PUSH,
+                title = "Push Media to Immich",
+                description = "Upload chat photos and videos to your Immich server",
+                groupId = "miniapp_immich",
+                groupTitle = "Immich",
+                iconKey = "cloud_upload",
+                defaultGranted = true,
+                appId = APP_ID,
+                groupOrder = 70,
+            ),
+        )
 }

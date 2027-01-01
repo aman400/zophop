@@ -1033,195 +1033,194 @@ private fun WorkflowThreadCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-                Box(
-                    modifier =
-                        Modifier
-                            .size(46.dp)
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(sourceVisual.accentColor.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = sourceVisual.icon,
-                        contentDescription = "${sourceVisual.label} workflow",
-                        tint = sourceVisual.accentColor,
-                        modifier = Modifier.size(23.dp),
-                    )
-                }
+            Box(
+                modifier =
+                    Modifier
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(sourceVisual.accentColor.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = sourceVisual.icon,
+                    contentDescription = "${sourceVisual.label} workflow",
+                    tint = sourceVisual.accentColor,
+                    modifier = Modifier.size(23.dp),
+                )
+            }
 
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            val highlightAccent = MaterialTheme.colorScheme.primary
-                            Text(
-                                text =
-                                    buildHighlightedText(
-                                        text = thread.chatTitle,
-                                        query = highlightQuery,
-                                        highlightColor = highlightAccent,
-                                        highlightBackground = highlightAccent.copy(alpha = 0.18f),
-                                    ),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = if (thread.unreadCount > 0) FontWeight.Bold else FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = sourceVisual.accentColor.copy(alpha = 0.12f),
-                            ) {
-                                Text(
-                                    text = sourceVisual.label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = sourceVisual.accentColor,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                )
-                            }
-                        }
-                        Text(
-                            text = timeLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color =
-                                if (thread.unreadCount > 0) {
-                                    sourceVisual.accentColor
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            fontWeight = if (thread.unreadCount > 0) FontWeight.SemiBold else FontWeight.Normal,
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (isOutgoing && !thread.lastIsDeleted) {
-                            ChatDeliveryStatusIcon(
-                                status = thread.lastDeliveryStatus,
-                                tintDefault = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        val bodyHighlightAccent = MaterialTheme.colorScheme.primary
-                        val formattedPreviewBody =
-                            remember(
-                                thread.lastIsDeleted,
-                                thread.lastDirection,
-                                thread.lastMessageType,
-                                thread.lastBody,
-                                thread.lastPayloadJson,
-                            ) {
-                                when {
-                                    thread.lastIsDeleted ->
-                                        ChatRichContentFormatter.formatDeletedPreview(isOutgoing)
-                                    thread.lastMessageType != ChatMessageType.TEXT ->
-                                        ChatRichContentFormatter.formatPreview(
-                                            messageType = thread.lastMessageType,
-                                            body = thread.lastBody,
-                                            payloadJson = thread.lastPayloadJson,
-                                        )
-                                    else -> dev.zophop.data.ChatMarkdownParser.stripToPlainPreview(thread.lastBody)
-                                }
-                            }
+                        val highlightAccent = MaterialTheme.colorScheme.primary
                         Text(
                             text =
                                 buildHighlightedText(
-                                    text = previewPrefix + formattedPreviewBody,
+                                    text = thread.chatTitle,
                                     query = highlightQuery,
-                                    highlightColor = bodyHighlightAccent,
-                                    highlightBackground = bodyHighlightAccent.copy(alpha = 0.18f),
+                                    highlightColor = highlightAccent,
+                                    highlightBackground = highlightAccent.copy(alpha = 0.18f),
                                 ),
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontStyle = if (thread.lastIsDeleted) FontStyle.Italic else FontStyle.Normal,
-                            color =
-                                if (thread.unreadCount > 0 && !thread.lastIsDeleted) {
-                                    MaterialTheme.colorScheme.onSurface
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            maxLines = 2,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = if (thread.unreadCount > 0) FontWeight.Bold else FontWeight.SemiBold,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f, fill = false),
                         )
-                        AnimatedVisibility(
-                            visible = thread.unreadCount > 0,
-                            enter = scaleIn(spring(dampingRatio = 0.65f)) + fadeIn(),
-                            exit = scaleOut() + fadeOut(),
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = sourceVisual.accentColor.copy(alpha = 0.12f),
                         ) {
-                            Box(
-                                modifier =
-                                    Modifier
-                                        .clip(CircleShape)
-                                        .background(sourceVisual.accentColor)
-                                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                                contentAlignment = Alignment.Center,
+                            Text(
+                                text = sourceVisual.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = sourceVisual.accentColor,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = timeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color =
+                            if (thread.unreadCount > 0) {
+                                sourceVisual.accentColor
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        fontWeight = if (thread.unreadCount > 0) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (isOutgoing && !thread.lastIsDeleted) {
+                        ChatDeliveryStatusIcon(
+                            status = thread.lastDeliveryStatus,
+                            tintDefault = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    val bodyHighlightAccent = MaterialTheme.colorScheme.primary
+                    val formattedPreviewBody =
+                        remember(
+                            thread.lastIsDeleted,
+                            thread.lastDirection,
+                            thread.lastMessageType,
+                            thread.lastBody,
+                            thread.lastPayloadJson,
+                        ) {
+                            when {
+                                thread.lastIsDeleted ->
+                                    ChatRichContentFormatter.formatDeletedPreview(isOutgoing)
+                                thread.lastMessageType != ChatMessageType.TEXT ->
+                                    ChatRichContentFormatter.formatPreview(
+                                        messageType = thread.lastMessageType,
+                                        body = thread.lastBody,
+                                        payloadJson = thread.lastPayloadJson,
+                                    )
+                                else -> dev.zophop.data.ChatMarkdownParser.stripToPlainPreview(thread.lastBody)
+                            }
+                        }
+                    Text(
+                        text =
+                            buildHighlightedText(
+                                text = previewPrefix + formattedPreviewBody,
+                                query = highlightQuery,
+                                highlightColor = bodyHighlightAccent,
+                                highlightBackground = bodyHighlightAccent.copy(alpha = 0.18f),
+                            ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontStyle = if (thread.lastIsDeleted) FontStyle.Italic else FontStyle.Normal,
+                        color =
+                            if (thread.unreadCount > 0 && !thread.lastIsDeleted) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    AnimatedVisibility(
+                        visible = thread.unreadCount > 0,
+                        enter = scaleIn(spring(dampingRatio = 0.65f)) + fadeIn(),
+                        exit = scaleOut() + fadeOut(),
+                    ) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .clip(CircleShape)
+                                    .background(sourceVisual.accentColor)
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (thread.unreadCount > 99) "99+" else thread.unreadCount.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                            )
+                        }
+                    }
+                }
+
+                if (hasMetadataRow) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (thread.lastWorkflowName.isNotBlank()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.weight(1f, fill = false),
                             ) {
+                                Icon(
+                                    imageVector = Icons.Default.AccountTree,
+                                    contentDescription = null,
+                                    tint = sourceVisual.accentColor,
+                                    modifier = Modifier.size(12.dp),
+                                )
                                 Text(
-                                    text = if (thread.unreadCount > 99) "99+" else thread.unreadCount.toString(),
+                                    text = thread.lastWorkflowName,
                                     style = MaterialTheme.typography.labelSmall,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
-                    }
-
-                    if (hasMetadataRow) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            if (thread.lastWorkflowName.isNotBlank()) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    modifier = Modifier.weight(1f, fill = false),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.AccountTree,
-                                        contentDescription = null,
-                                        tint = sourceVisual.accentColor,
-                                        modifier = Modifier.size(12.dp),
-                                    )
-                                    Text(
-                                        text = thread.lastWorkflowName,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            if (thread.lastTopic.isNotBlank() && thread.lastTopic != "chat") {
-                                Surface(
-                                    shape = RoundedCornerShape(4.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                ) {
-                                    Text(
-                                        text = "#${thread.lastTopic}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontSize = 10.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                    )
-                                }
+                        if (thread.lastTopic.isNotBlank() && thread.lastTopic != "chat") {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            ) {
+                                Text(
+                                    text = "#${thread.lastTopic}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
                             }
                         }
                     }
@@ -1229,6 +1228,7 @@ private fun WorkflowThreadCard(
             }
         }
     }
+}
 
 @Composable
 private fun SearchSectionHeader(title: String) {

@@ -160,6 +160,19 @@ class PeriodRepository(
         }
     }
 
+    /**
+     * Reloads cycle state from [storage] after a backup restore and refreshes reminders if enabled.
+     */
+    suspend fun rehydrateFromStorage() {
+        mutex.withLock {
+            hydrated = false
+        }
+        hydrateIfNeeded()
+        if (isEnabledProvider()) {
+            rescheduleReminders()
+        }
+    }
+
     suspend fun startPeriod(
         epochDay: Long = todayEpochDay(),
         notes: String = "",
@@ -548,6 +561,7 @@ class PeriodRepository(
                 dailyLogs = _dailyLogs.value.values.toList(),
                 settings = _settings.value,
                 partnerShares = _partnerShares.value,
+                incomingPartnerSnapshots = _incomingPartnerSnapshots.value,
             ),
         )
 

@@ -49,6 +49,11 @@ class DefaultBackupService(
                 if (page.size < 500) break
             }
         }
+        val miniApps =
+            BackupChain.collectAvailableMiniApps(
+                storageProvider = { bridge.getMiniAppStorage(it) },
+                isEnabledProvider = { bridge.isMiniAppEnabled(it) },
+            )
         BackupCounts(
             workflowsCount = bridge.getWorkflows().size,
             credentialsCount = bridge.getCredentials().size,
@@ -57,6 +62,15 @@ class DefaultBackupService(
             reactionsCount = reactionsCount,
             mediaCount = mediaCount,
             estimatedMediaBytes = estimatedMediaBytes,
+            miniApps = miniApps,
+            miniAppItemsCount = miniApps.sumOf { it.itemCount },
+        )
+    }
+
+    override suspend fun getAvailableMiniApps(): List<MiniAppBackupInfo> = withContext(dispatcher) {
+        BackupChain.collectAvailableMiniApps(
+            storageProvider = { bridge.getMiniAppStorage(it) },
+            isEnabledProvider = { bridge.isMiniAppEnabled(it) },
         )
     }
 
@@ -135,11 +149,27 @@ class DefaultBackupService(
         }
 
         val password = if (options.encryptSecrets && !options.password.isNullOrBlank()) options.password else null
+        val miniAppSections =
+            if (options.includeMiniApps) {
+                BackupChain.runExport(
+                    BackupExportContext(
+                        isEncrypted = password != null,
+                        includeMiniApps = true,
+                        selectedMiniAppIds = options.selectedMiniAppIds,
+                        storageProvider = { bridge.getMiniAppStorage(it) },
+                        isEnabledProvider = { bridge.isMiniAppEnabled(it) },
+                        allowOptInEncryptedUnencrypted = options.allowOptInEncryptedUnencrypted,
+                    ),
+                ).miniAppSections
+            } else {
+                emptyMap()
+            }
 
         BackupSerializer.createBackupJson(
             workflows = workflows,
             credentials = credentials,
             preconditions = preconditions,
+            miniAppSections = miniAppSections,
             password = password,
             decryptLocalStorageValue = { bridge.decryptLocalStorageValue(it) },
             includePrivateKeys = options.includePrivateKeys,
@@ -157,16 +187,22 @@ class DefaultBackupService(
             } else {
                 options
             }
-        val includesConfig =
+        val includesCoreConfig =
             effectiveOptions.includeWorkflows ||
                 effectiveOptions.includeCredentials ||
                 effectiveOptions.includePreconditions
         val configJson =
-            if (includesConfig) {
+            if (includesCoreConfig) {
                 // Inside an encrypted .zophopbackup archive, the archive's BRK envelope already encrypts config.json.enc,
                 // so P2P identity private keys are preserved while unencrypted exports keep local-only filtering.
+                // Mini-app payloads are written as modular per-app entries by BackupArchiveCodec.
                 exportBackup(
-                    effectiveOptions.copy(encryptSecrets = false, password = null, includePrivateKeys = true),
+                    effectiveOptions.copy(
+                        includeMiniApps = false,
+                        encryptSecrets = false,
+                        password = null,
+                        includePrivateKeys = true,
+                    ),
                 )
             } else {
                 null
@@ -193,6 +229,8 @@ class DefaultBackupService(
         restoreWorkflows: Boolean,
         restorePreconditions: Boolean,
         restoreCredentials: Boolean,
+        restoreMiniApps: Boolean,
+        selectedMiniAppIds: Set<String>?,
     ): ImportResult = withContext(dispatcher) {
         BackupArchiveCodec.importArchiveFromFile(
             bridge = bridge,
@@ -205,6 +243,8 @@ class DefaultBackupService(
             restoreWorkflows = restoreWorkflows,
             restorePreconditions = restorePreconditions,
             restoreCredentials = restoreCredentials,
+            restoreMiniApps = restoreMiniApps,
+            selectedMiniAppIds = selectedMiniAppIds,
         )
     }
 
@@ -242,13 +282,34 @@ class DefaultBackupService(
         bridge.saveCredentials(resolved.credentials)
         bridge.savePreconditions(resolved.preconditions)
         bridge.saveWorkflows(resolved.workflows)
+        val combinedWarnings = data.warnings.toMutableList()
+        var restoredMiniAppCount = 0
+        var restoredMiniAppItems: Map<String, Int> = emptyMap()
+        if (data.miniAppSections.isNotEmpty()) {
+            val restoreResult =
+                BackupChain.runRestore(
+                    BackupRestoreContext(
+                        strategy = strategy,
+                        restoreMiniApps = true,
+                        selectedMiniAppIds = null,
+                        incomingSections = data.miniAppSections,
+                        storageProvider = { bridge.getMiniAppStorage(it) },
+                        isEnabledProvider = { bridge.isMiniAppEnabled(it) },
+                    ),
+                )
+            restoredMiniAppCount = restoreResult.restoredAppsCount
+            restoredMiniAppItems = restoreResult.restoredCountsByAppId.toMap()
+            combinedWarnings.addAll(restoreResult.warnings)
+        }
 
         ImportResult(
             importedWorkflowsCount = resolved.workflows.size,
             importedCredentialsCount = resolved.credentials.size,
             importedPreconditionsCount = resolved.preconditions.size,
+            importedMiniAppSectionsCount = restoredMiniAppCount,
+            importedMiniAppItemsByAppId = restoredMiniAppItems,
             message = "Import completed successfully",
-            warnings = data.warnings,
+            warnings = combinedWarnings.distinct(),
             skippedPreconditionsCount = data.skippedPreconditionsCount,
         )
     }

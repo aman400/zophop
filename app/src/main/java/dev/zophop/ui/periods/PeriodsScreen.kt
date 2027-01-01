@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Settings
@@ -78,6 +79,9 @@ import dev.zophop.worker.PeriodReminderScheduler
 import kotlinx.coroutines.launch
 import java.util.Calendar
 
+val LocalOpenPeriodLogRequest = androidx.compose.runtime.compositionLocalOf { false }
+val LocalConsumePeriodLogRequest = androidx.compose.runtime.staticCompositionLocalOf<() -> Unit> { {} }
+
 class PeriodsScreenContribution(
     private val repository: PeriodRepository,
 ) : MiniAppScreenContribution {
@@ -131,7 +135,19 @@ fun PeriodsScreen(
     var calMonth by remember { mutableIntStateOf(todayCivil.month) }
     var logSheetDay by remember { mutableStateOf<Long?>(null) }
     var showSettings by remember { mutableStateOf(false) }
+    var showDesktopPermissions by remember { mutableStateOf(false) }
     var showPausePrompt by remember { mutableStateOf(false) }
+
+    val openPeriodLogRequested = LocalOpenPeriodLogRequest.current
+    val consumeOpenPeriodLogRequest = LocalConsumePeriodLogRequest.current
+    val isReadyForNotificationLog = isHydrated && (!settings.biometricLockEnabled || unlocked)
+    LaunchedEffect(openPeriodLogRequested, isReadyForNotificationLog) {
+        if (openPeriodLogRequested && isReadyForNotificationLog) {
+            selectedTab = 0
+            logSheetDay = today
+            consumeOpenPeriodLogRequest()
+        }
+    }
 
     val activeCycle = remember(cycles) { cycles.maxByOrNull { it.startEpochDay } }
 
@@ -238,6 +254,9 @@ fun PeriodsScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showDesktopPermissions = true }) {
+                        Icon(Icons.Default.Computer, contentDescription = "Desktop Permissions")
+                    }
                     IconButton(onClick = { showSettings = true }) {
                         Icon(Icons.Default.Settings, contentDescription = "Settings")
                     }
@@ -400,6 +419,14 @@ fun PeriodsScreen(
         )
     }
 
+    if (showDesktopPermissions) {
+        dev.zophop.ui.p2p.MiniAppCompanionPermissionsSheet(
+            appId = PeriodsMiniAppPlugin.APP_ID,
+            appDisplayName = "Cycle Tracker",
+            onDismiss = { showDesktopPermissions = false },
+        )
+    }
+
     if (showPausePrompt) {
         AlertDialog(
             onDismissRequest = { showPausePrompt = false },
@@ -443,7 +470,7 @@ private fun TodayTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item {
+        item(key = "hero_status", contentType = "hero_status") {
             CycleStatusHeroCard(
                 today = today,
                 activeCycle = activeCycle,
@@ -455,7 +482,7 @@ private fun TodayTab(
         }
 
         if (canShowOvulation && ovulationDay != null) {
-            item {
+            item(key = "ovulation_summary", contentType = "ovulation_summary") {
                 OvulationSummaryCard(
                     predictions = predictions,
                     ovulationDay = ovulationDay,
@@ -464,7 +491,7 @@ private fun TodayTab(
             }
         }
 
-        item {
+        item(key = "today_log_summary", contentType = "today_log_summary") {
             TodayLogSummaryCard(
                 todayLog = todayLog,
                 bbtUnit = bbtUnit,
@@ -648,7 +675,7 @@ private fun EmptyTodayLogContent(onLogToday: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf("Flow", "LH / BBT", "Mood", "Symptoms").forEach { prompt ->
+            listOf("Flow", "Temp / Tests", "Mood", "Symptoms").forEach { prompt ->
                 AssistChip(onClick = onLogToday, label = { Text("+ $prompt") })
             }
         }
@@ -664,11 +691,11 @@ private fun PopulatedTodayLogContent(
     val fertilityTags =
         buildList {
             if (log.ovulationTestResult != dev.zophop.plugin.periods.OvulationTestResult.NONE) {
-                add("LH: ${dev.zophop.plugin.periods.OvulationTestResult.displayLabel(log.ovulationTestResult)}")
+                add("Ovulation test: ${dev.zophop.plugin.periods.OvulationTestResult.displayLabel(log.ovulationTestResult)}")
             }
-            log.bbtCelsius?.let { c -> add("BBT: ${PeriodDateMath.formatTemperature(c, bbtUnit)}") }
+            log.bbtCelsius?.let { c -> add("Temp: ${PeriodDateMath.formatTemperature(c, bbtUnit)}") }
             if (log.cervicalMucus != dev.zophop.plugin.periods.CervicalMucusType.NONE) {
-                add("Mucus: ${dev.zophop.plugin.periods.CervicalMucusType.displayLabel(log.cervicalMucus)}")
+                add("Discharge: ${dev.zophop.plugin.periods.CervicalMucusType.displayLabel(log.cervicalMucus)}")
             }
         }
     val privateTags =
@@ -796,11 +823,11 @@ private fun InsightsTab(
             item {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("BBT Trend", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text("Morning Temp Trend", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         BbtChart(predictions.bbtAnalysis, bbtUnit)
                         predictions.bbtAnalysis.coverlineCelsius?.let { cov ->
                             Text(
-                                "Coverline: ${PeriodDateMath.formatTemperature(cov, bbtUnit)}",
+                                "Baseline temp: ${PeriodDateMath.formatTemperature(cov, bbtUnit)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -810,7 +837,7 @@ private fun InsightsTab(
             }
         }
 
-        item {
+        item(key = "header_cycle_history", contentType = "section_header") {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("Cycle History", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 TextButton(onClick = onExportCsv) { Text("Export CSV") }
@@ -822,6 +849,20 @@ private fun InsightsTab(
             key = { it.record.id },
             contentType = { "cycle_history" },
         ) { entry ->
+            val (dateRangeText, meta) =
+                remember(entry) {
+                    val startStr = PeriodDateMath.civilFromDays(entry.record.startEpochDay).formatMedium()
+                    val endStr = entry.record.endEpochDay?.let { PeriodDateMath.civilFromDays(it).formatShort() } ?: "Ongoing"
+                    val metaText =
+                        buildList {
+                            add("Period ${entry.periodLengthDays}d")
+                            entry.cycleLengthDays?.let { add("Cycle ${it}d") }
+                            entry.follicularLengthDays?.let { add("Follicular ${it}d") }
+                            entry.lutealLengthDays?.let { add("Luteal ${it}d") }
+                            if (entry.flag != CycleFlag.NORMAL) add(entry.flag)
+                        }.joinToString(" • ")
+                    "$startStr – $endStr" to metaText
+                }
             Card(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -829,17 +870,7 @@ private fun InsightsTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        val startStr = PeriodDateMath.civilFromDays(entry.record.startEpochDay).formatMedium()
-                        val endStr = entry.record.endEpochDay?.let { PeriodDateMath.civilFromDays(it).formatShort() } ?: "Ongoing"
-                        Text("$startStr – $endStr", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        val meta =
-                            buildList {
-                                add("Period ${entry.periodLengthDays}d")
-                                entry.cycleLengthDays?.let { add("Cycle ${it}d") }
-                                entry.follicularLengthDays?.let { add("Follicular ${it}d") }
-                                entry.lutealLengthDays?.let { add("Luteal ${it}d") }
-                                if (entry.flag != CycleFlag.NORMAL) add(entry.flag)
-                            }.joinToString(" • ")
+                        Text(dateRangeText, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                         Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     IconButton(onClick = { onDeleteCycle(entry.record.id) }) {
@@ -880,7 +911,7 @@ private fun InsightsTab(
             }
         }
 
-        item {
+        item(key = "insights_disclaimer", contentType = "disclaimer") {
             Text(
                 text = "Predictions and fertile windows are statistical estimates only — not medical advice and not a reliable form of contraception.",
                 style = MaterialTheme.typography.bodySmall,

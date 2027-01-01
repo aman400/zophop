@@ -10,11 +10,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Medication
+import androidx.compose.material.icons.filled.Mood
+import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -26,6 +33,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -34,7 +42,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -51,7 +61,7 @@ import dev.zophop.plugin.periods.PeriodMood
 import dev.zophop.plugin.periods.PeriodSymptom
 import dev.zophop.plugin.periods.PregnancyTestResult
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PeriodLogSheet(
     epochDay: Long,
@@ -105,31 +115,17 @@ fun PeriodLogSheet(
                         .fillMaxWidth()
                         .weight(1f, fill = false)
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp),
+                        .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = dateLabel,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (initialLog != null) {
-                        TextButton(onClick = onDeleteLog) {
-                            Text("Clear")
-                        }
-                    }
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, contentDescription = "Close")
-                    }
-                }
+                PeriodLogSheetHeader(
+                    dateLabel = dateLabel,
+                    isEditing = initialLog != null,
+                    onDeleteLog = onDeleteLog,
+                    onDismiss = onDismiss,
+                )
 
-                QuickCycleActionsRow(
+                QuickCycleActionsCard(
                     epochDay = epochDay,
                     activeCycle = activeCycle,
                     onMarkPeriodStart = onMarkPeriodStart,
@@ -137,21 +133,21 @@ fun PeriodLogSheet(
                     onConfirmOvulation = onConfirmOvulation,
                 )
 
-                SectionHeader("Flow")
-                Text(
-                    text = "Spotting is logged without starting a new cycle.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                SingleSelectChipRow(
-                    options = PeriodFlowIntensity.ALL,
-                    selected = flow,
-                    labelOf = PeriodFlowIntensity::displayLabel,
-                    onSelect = { flow = it },
+                FlowSelectionCard(
+                    flow = flow,
+                    onSelectFlow = { flow = it },
                 )
 
-                HorizontalDivider()
-                OvulationFertilitySection(
+                MoodAndSymptomsCard(
+                    moods = moods,
+                    onToggleMood = { option -> moods = if (option in moods) moods - option else moods + option },
+                    symptoms = symptoms,
+                    onToggleSymptom = { option ->
+                        symptoms = if (option in symptoms) symptoms - option else symptoms + option
+                    },
+                )
+
+                FertilityAndTestsCard(
                     unitSuffix = unitSuffix,
                     bbtUnit = bbtUnit,
                     lhResult = lhResult,
@@ -166,125 +162,171 @@ fun PeriodLogSheet(
                     onPregnancyTestChange = { pregnancyTest = it },
                 )
 
-                HorizontalDivider()
-                SectionHeader("Mood")
-                MultiSelectChipRow(
-                    options = PeriodMood.ALL,
-                    selected = moods,
-                    labelOf = PeriodMood::displayLabel,
-                    onToggle = { option -> moods = if (option in moods) moods - option else moods + option },
+                MedsAndNotesCard(
+                    medications = medications,
+                    onToggleMedication = { option ->
+                        medications = if (option in medications) medications - option else medications + option
+                    },
+                    notes = notes,
+                    onNotesChange = { notes = it },
                 )
 
-                SectionHeader("Symptoms")
-                MultiSelectChipRow(
-                    options = PeriodSymptom.ALL,
-                    selected = symptoms,
-                    labelOf = PeriodSymptom::displayLabel,
-                    onToggle = { option -> symptoms = if (option in symptoms) symptoms - option else symptoms + option },
-                )
-
-                SectionHeader("Medications & Supplements")
-                MultiSelectChipRow(
-                    options = PeriodMedication.ALL,
-                    selected = medications,
-                    labelOf = PeriodMedication::displayLabel,
-                    onToggle = { option -> medications = if (option in medications) medications - option else medications + option },
-                )
-
-                OutlinedTextField(
-                    value = notes,
-                    onValueChange = { notes = it },
-                    label = { Text("Private notes") },
-                    minLines = 2,
-                    maxLines = 4,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(8.dp))
             }
 
-            HorizontalDivider()
-            androidx.compose.material3.Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 12.dp)
-                            .navigationBarsPadding(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.weight(1f).height(46.dp),
-                    ) {
-                        Text("Cancel")
+            PeriodLogBottomBar(
+                onDismiss = onDismiss,
+                onSave = {
+                    val parsedBbt = bbtText.trim().toDoubleOrNull()
+                    val bbtCelsius =
+                        parsedBbt?.let { v ->
+                            if (bbtUnit == BbtUnit.FAHRENHEIT) PeriodDateMath.fahrenheitToCelsius(v) else v
+                        }
+                    onSaveLog(
+                        DailyCycleLog(
+                            epochDay = epochDay,
+                            flowIntensity = flow,
+                            symptoms = symptoms,
+                            moods = moods,
+                            medications = medications,
+                            ovulationTestResult = lhResult,
+                            bbtCelsius = bbtCelsius,
+                            cervicalMucus = cervicalMucus,
+                            intimacyType = intimacy,
+                            pregnancyTestResult = pregnancyTest,
+                            notes = notes.trim(),
+                        ),
+                    )
+                    if (pregnancyTest == PregnancyTestResult.POSITIVE) {
+                        onPromptPauseForPositiveTest()
                     }
-                    Button(
-                        onClick = {
-                            val parsedBbt = bbtText.trim().toDoubleOrNull()
-                            val bbtCelsius =
-                                parsedBbt?.let { v ->
-                                    if (bbtUnit == BbtUnit.FAHRENHEIT) PeriodDateMath.fahrenheitToCelsius(v) else v
-                                }
-                            onSaveLog(
-                                DailyCycleLog(
-                                    epochDay = epochDay,
-                                    flowIntensity = flow,
-                                    symptoms = symptoms,
-                                    moods = moods,
-                                    medications = medications,
-                                    ovulationTestResult = lhResult,
-                                    bbtCelsius = bbtCelsius,
-                                    cervicalMucus = cervicalMucus,
-                                    intimacyType = intimacy,
-                                    pregnancyTestResult = pregnancyTest,
-                                    notes = notes.trim(),
-                                ),
-                            )
-                            if (pregnancyTest == PregnancyTestResult.POSITIVE) {
-                                onPromptPauseForPositiveTest()
-                            }
-                        },
-                        modifier = Modifier.weight(1f).height(46.dp),
-                    ) {
-                        Text("Save Entry")
-                    }
-                }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun PeriodLogSheetHeader(
+    dateLabel: String,
+    isEditing: Boolean,
+    onDeleteLog: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 16.dp, start = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = dateLabel,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = if (isEditing) "Update your check-in" else "Daily check-in",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (isEditing) {
+            TextButton(onClick = onDeleteLog) {
+                Text("Clear")
             }
+        }
+        IconButton(onClick = onDismiss) {
+            Icon(Icons.Default.Close, contentDescription = "Close")
         }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun QuickCycleActionsRow(
+private fun QuickCycleActionsCard(
     epochDay: Long,
     activeCycle: PeriodCycleRecord?,
     onMarkPeriodStart: () -> Unit,
     onMarkPeriodEnd: (String) -> Unit,
     onConfirmOvulation: (String, Long) -> Unit,
 ) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        OutlinedButton(onClick = onMarkPeriodStart) {
-            Text("Mark Period Start")
-        }
-        if (activeCycle != null && activeCycle.isOpen && epochDay >= activeCycle.startEpochDay) {
-            OutlinedButton(onClick = { onMarkPeriodEnd(activeCycle.id) }) {
-                Text("End Period")
+    LogSectionCard(
+        title = "Quick Actions",
+        icon = Icons.Default.Bolt,
+        subtitle = "Tap to mark a key day right away",
+    ) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            OutlinedButton(onClick = onMarkPeriodStart) {
+                Text("Period Started")
             }
-        }
-        if (activeCycle != null && epochDay >= activeCycle.startEpochDay) {
-            OutlinedButton(onClick = { onConfirmOvulation(activeCycle.id, epochDay) }) {
-                Text("Confirm Ovulation")
+            if (activeCycle != null && activeCycle.isOpen && epochDay >= activeCycle.startEpochDay) {
+                OutlinedButton(onClick = { onMarkPeriodEnd(activeCycle.id) }) {
+                    Text("Period Ended")
+                }
+            }
+            if (activeCycle != null && epochDay >= activeCycle.startEpochDay) {
+                OutlinedButton(onClick = { onConfirmOvulation(activeCycle.id, epochDay) }) {
+                    Text("Mark Ovulation")
+                }
             }
         }
     }
 }
 
 @Composable
-private fun OvulationFertilitySection(
+private fun FlowSelectionCard(
+    flow: String,
+    onSelectFlow: (String) -> Unit,
+) {
+    LogSectionCard(
+        title = "Period Flow",
+        icon = Icons.Default.WaterDrop,
+        subtitle = "Pick Spotting for just a few drops — it won't start a new period.",
+    ) {
+        SingleSelectChipRow(
+            options = PeriodFlowIntensity.ALL,
+            selected = flow,
+            labelOf = PeriodFlowIntensity::displayLabel,
+            onSelect = onSelectFlow,
+        )
+    }
+}
+
+@Composable
+private fun MoodAndSymptomsCard(
+    moods: Set<String>,
+    onToggleMood: (String) -> Unit,
+    symptoms: Set<String>,
+    onToggleSymptom: (String) -> Unit,
+) {
+    LogSectionCard(
+        title = "How You Feel",
+        icon = Icons.Default.Mood,
+    ) {
+        FieldLabel("Mood")
+        MultiSelectChipRow(
+            options = PeriodMood.ALL,
+            selected = moods,
+            labelOf = PeriodMood::displayLabel,
+            onToggle = onToggleMood,
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
+        FieldLabel("Symptoms")
+        MultiSelectChipRow(
+            options = PeriodSymptom.ALL,
+            selected = symptoms,
+            labelOf = PeriodSymptom::displayLabel,
+            onToggle = onToggleSymptom,
+        )
+    }
+}
+
+@Composable
+private fun FertilityAndTestsCard(
     unitSuffix: String,
     bbtUnit: String,
     lhResult: String,
@@ -298,28 +340,173 @@ private fun OvulationFertilitySection(
     pregnancyTest: String,
     onPregnancyTestChange: (String) -> Unit,
 ) {
-    SectionHeader("Ovulation & Fertility")
-    Text("LH / OPK Test", style = MaterialTheme.typography.labelMedium)
-    SingleSelectChipRow(OvulationTestResult.ALL, lhResult, OvulationTestResult::displayLabel, onLhChange)
+    LogSectionCard(
+        title = "Fertility & Tests",
+        icon = Icons.Default.FavoriteBorder,
+        subtitle = "Optional — kept private on your device",
+    ) {
+        FieldLabel("Ovulation Test", hint = "Strip or digital test")
+        SingleSelectChipRow(OvulationTestResult.ALL, lhResult, OvulationTestResult::displayLabel, onLhChange)
 
-    OutlinedTextField(
-        value = bbtText,
-        onValueChange = onBbtChange,
-        label = { Text("Basal Body Temperature ($unitSuffix)") },
-        placeholder = { Text(if (bbtUnit == BbtUnit.FAHRENHEIT) "e.g. 97.8" else "e.g. 36.55") },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-        singleLine = true,
+        Spacer(modifier = Modifier.height(4.dp))
+        OutlinedTextField(
+            value = bbtText,
+            onValueChange = onBbtChange,
+            label = { Text("Morning Temp ($unitSuffix)") },
+            supportingText = { Text("Take right when you wake up") },
+            placeholder = { Text(if (bbtUnit == BbtUnit.FAHRENHEIT) "e.g. 97.8" else "e.g. 36.55") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Spacer(modifier = Modifier.height(4.dp))
+        FieldLabel("Discharge")
+        SingleSelectChipRow(CervicalMucusType.ALL, cervicalMucus, CervicalMucusType::displayLabel, onMucusChange)
+
+        Spacer(modifier = Modifier.height(4.dp))
+        FieldLabel("Sex / Intimacy")
+        SingleSelectChipRow(IntimacyType.ALL, intimacy, IntimacyType::displayLabel, onIntimacyChange)
+
+        Spacer(modifier = Modifier.height(4.dp))
+        FieldLabel("Pregnancy Test")
+        SingleSelectChipRow(PregnancyTestResult.ALL, pregnancyTest, PregnancyTestResult::displayLabel, onPregnancyTestChange)
+    }
+}
+
+@Composable
+private fun MedsAndNotesCard(
+    medications: Set<String>,
+    onToggleMedication: (String) -> Unit,
+    notes: String,
+    onNotesChange: (String) -> Unit,
+) {
+    LogSectionCard(
+        title = "Meds & Notes",
+        icon = Icons.Default.Medication,
+    ) {
+        FieldLabel("Meds & Vitamins")
+        MultiSelectChipRow(
+            options = PeriodMedication.ALL,
+            selected = medications,
+            labelOf = PeriodMedication::displayLabel,
+            onToggle = onToggleMedication,
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
+        OutlinedTextField(
+            value = notes,
+            onValueChange = onNotesChange,
+            label = { Text("Notes (only you can see this)") },
+            minLines = 2,
+            maxLines = 4,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun PeriodLogBottomBar(
+    onDismiss: () -> Unit,
+    onSave: () -> Unit,
+) {
+    HorizontalDivider()
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth(),
-    )
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
+                    .navigationBarsPadding(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedButton(
+                onClick = onDismiss,
+                modifier = Modifier.weight(1f).height(46.dp),
+            ) {
+                Text("Cancel")
+            }
+            Button(
+                onClick = onSave,
+                modifier = Modifier.weight(1f).height(46.dp),
+            ) {
+                Text("Save")
+            }
+        }
+    }
+}
 
-    Text("Cervical Mucus", style = MaterialTheme.typography.labelMedium)
-    SingleSelectChipRow(CervicalMucusType.ALL, cervicalMucus, CervicalMucusType::displayLabel, onMucusChange)
+@Composable
+private fun LogSectionCard(
+    title: String,
+    icon: ImageVector,
+    subtitle: String? = null,
+    content: @Composable () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Column {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            content()
+        }
+    }
+}
 
-    Text("Intimacy (private)", style = MaterialTheme.typography.labelMedium)
-    SingleSelectChipRow(IntimacyType.ALL, intimacy, IntimacyType::displayLabel, onIntimacyChange)
-
-    Text("Pregnancy Test (private)", style = MaterialTheme.typography.labelMedium)
-    SingleSelectChipRow(PregnancyTestResult.ALL, pregnancyTest, PregnancyTestResult::displayLabel, onPregnancyTestChange)
+@Composable
+private fun FieldLabel(
+    text: String,
+    hint: String? = null,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Medium,
+        )
+        if (!hint.isNullOrBlank()) {
+            Text(
+                text = "· $hint",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -358,13 +545,4 @@ private fun MultiSelectChipRow(
             )
         }
     }
-}
-
-@Composable
-private fun SectionHeader(title: String) {
-    Text(
-        text = title,
-        style = MaterialTheme.typography.titleSmall,
-        fontWeight = FontWeight.SemiBold,
-    )
 }

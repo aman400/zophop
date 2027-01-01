@@ -6,6 +6,8 @@ import dev.zophop.data.PreconditionEntity
 import dev.zophop.data.StreamMediaSaveResult
 import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.Workflow
+import dev.zophop.plugin.api.miniapp.MiniAppRegistry
+import dev.zophop.plugin.api.miniapp.MiniAppStorage
 import java.io.InputStream
 import java.io.OutputStream
 
@@ -94,4 +96,15 @@ interface BackupBridge {
      * manifests and enforcing `minAppVersion` checks. Empty string disables app-version checks.
      */
     fun getAppVersion(): String = ""
+
+    /**
+     * Returns isolated [MiniAppStorage] scoped to [appId] so [BackupChain] can run
+     * mini-app export/restore interceptors with conflict resolution and error isolation.
+     */
+    fun getMiniAppStorage(appId: String): MiniAppStorage? = null
+
+    /**
+     * Returns whether the mini app identified by [appId] is currently enabled on this device.
+     */
+    fun isMiniAppEnabled(appId: String): Boolean = MiniAppRegistry.isEnabled(appId)
 }

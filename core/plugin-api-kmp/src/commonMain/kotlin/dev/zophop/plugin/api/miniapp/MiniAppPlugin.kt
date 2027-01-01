@@ -22,20 +22,75 @@ enum class MiniAppBackupPolicy {
 }
 
 /**
+ * Conflict resolution policy passed into [BackupSectionInterceptor.importSection].
+ */
+enum class MiniAppConflictStrategy {
+    OVERWRITE,
+    KEEP_BOTH,
+    SKIP_EXISTING,
+}
+
+/**
+ * Structured output returned by [BackupSectionInterceptor.exportSection].
+ */
+data class MiniAppBackupExportResult(
+    val payloadJson: String,
+    val itemCount: Int = 0,
+    val schemaVersion: Int,
+)
+
+/**
+ * Structured outcome returned by [BackupSectionInterceptor.importSection].
+ */
+data class MiniAppBackupImportResult(
+    val importedCount: Int = 0,
+    val warnings: List<String> = emptyList(),
+)
+
+/**
  * Versioned backup contribution contract implemented by mini apps with persistent state.
  */
 interface BackupSectionInterceptor {
     val appId: String
     val schemaVersion: Int
     val policy: MiniAppBackupPolicy
+    val displayName: String
+        get() = appId
+
+    suspend fun countItems(storage: MiniAppStorage): Int = 0
 
     suspend fun exportJson(storage: MiniAppStorage): String?
+
+    suspend fun exportSection(storage: MiniAppStorage): MiniAppBackupExportResult? {
+        val json = exportJson(storage) ?: return null
+        return MiniAppBackupExportResult(
+            payloadJson = json,
+            itemCount = countItems(storage),
+            schemaVersion = schemaVersion,
+        )
+    }
 
     suspend fun importJson(
         storage: MiniAppStorage,
         payloadJson: String,
         schemaVersion: Int,
     )
+
+    suspend fun importSection(
+        storage: MiniAppStorage,
+        payloadJson: String,
+        schemaVersion: Int,
+        strategy: MiniAppConflictStrategy = MiniAppConflictStrategy.SKIP_EXISTING,
+    ): MiniAppBackupImportResult {
+        importJson(storage, payloadJson, schemaVersion)
+        return MiniAppBackupImportResult()
+    }
+
+    /**
+     * Optional hook called after [importSection] so stateful repositories can reload
+     * in-memory StateFlows and reschedule background reminders.
+     */
+    suspend fun onAfterRestore() {}
 }
 
 /**
@@ -87,6 +142,12 @@ interface MiniAppPlugin {
     fun backupInterceptor(): BackupSectionInterceptor? = null
 
     fun p2pEnvelopeInterceptors(): List<MiniAppP2pEnvelopeInterceptor> = emptyList()
+
+    /**
+     * Granular Desktop Companion permissions introduced by this mini app.
+     * Automatically registered in [CompanionPermissionRegistry] when [MiniAppRegistry.register] is called.
+     */
+    fun companionPermissions(): List<CompanionPermissionSpec> = emptyList()
 
     fun capabilityScope(
         grantedPermissions: Set<MiniAppPermission> = requiredPermissions,

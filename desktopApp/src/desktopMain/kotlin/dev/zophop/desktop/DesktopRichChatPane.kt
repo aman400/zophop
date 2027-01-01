@@ -1537,7 +1537,14 @@ fun DesktopChatsPane(
                             reactionsByMessageId = reactionsByMessageId,
                             messagesById = messagesById,
                             liveSessions = liveSessions,
-                            hasImmichConfig = immichConfigs.isNotEmpty(),
+                            hasImmichConfig =
+                                immichConfigs.isNotEmpty() &&
+                                    dev.zophop.plugin.api.miniapp.MiniAppRegistry.isEnabled(
+                                        dev.zophop.plugin.immich.ImmichMiniAppPlugin.APP_ID,
+                                    ) &&
+                                    companionState.hasCapability(
+                                        dev.zophop.plugin.immich.ImmichMiniAppPlugin.CAP_IMMICH_PUSH,
+                                    ),
                             canSend = companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CHAT_SEND),
                             canSyncMedia = companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.MEDIA_SYNC),
                             canViewLocation = canViewLocation,
@@ -2146,7 +2153,19 @@ fun DesktopChatsPane(
                                 }
                             },
                             onError = { statusMessage = it },
-                            onPickFromImmich = if (immichConfigs.isNotEmpty()) ({ showImmichPicker = true }) else null,
+                            onPickFromImmich =
+                                if (immichConfigs.isNotEmpty() &&
+                                    dev.zophop.plugin.api.miniapp.MiniAppRegistry.isEnabled(
+                                        dev.zophop.plugin.immich.ImmichMiniAppPlugin.APP_ID,
+                                    ) &&
+                                    companionState.hasCapability(
+                                        dev.zophop.plugin.immich.ImmichMiniAppPlugin.CAP_IMMICH_BROWSE,
+                                    )
+                                ) {
+                                    ({ showImmichPicker = true })
+                                } else {
+                                    null
+                                },
                         )
                     }
                 }

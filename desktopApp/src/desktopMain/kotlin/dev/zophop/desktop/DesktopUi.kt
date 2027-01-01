@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Chat
@@ -45,7 +46,6 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Spa
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -104,7 +104,7 @@ enum class DesktopTab {
     CALLS,
     NOTIFICATIONS,
     CREDENTIALS,
-    CYCLE_TRACKER,
+    APPS,
     SETTINGS,
 }
 
@@ -132,8 +132,13 @@ fun DesktopApp(
         companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CREDENTIALS_VIEW)
     val canViewSettings =
         companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.SETTINGS_VIEW)
-    LaunchedEffect(selectedTab, canViewCredentials) {
+    val canViewApps =
+        companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.APPS_VIEW)
+    LaunchedEffect(selectedTab, canViewCredentials, canViewApps) {
         if (selectedTab == DesktopTab.CREDENTIALS && !canViewCredentials) {
+            selectedTab = DesktopTab.CHATS
+        }
+        if (selectedTab == DesktopTab.APPS && !canViewApps) {
             selectedTab = DesktopTab.CHATS
         }
     }
@@ -280,6 +285,7 @@ fun DesktopApp(
                         unreadNotifications = unreadNotifications,
                         localIdentity = localIdentity,
                         showCredentials = canViewCredentials,
+                        showApps = canViewApps,
                         showFindMyPhone = isCompanionLinked,
                         isPhoneRinging = isRingingPrimary,
                         isFindMyPhoneBusy = isFindMyPhoneBusy,
@@ -356,8 +362,28 @@ fun DesktopApp(
                                         onOpenSettings = {},
                                     )
                                 }
-                            DesktopTab.CYCLE_TRACKER ->
-                                dev.zophop.desktop.periods.DesktopCycleTrackerPane(container)
+                            DesktopTab.APPS ->
+                                if (canViewApps) {
+                                    dev.zophop.desktop.apps.DesktopAppsPane(
+                                        container = container,
+                                        onOpenCredentials =
+                                            if (canViewCredentials) {
+                                                { selectedTab = DesktopTab.CREDENTIALS }
+                                            } else {
+                                                null
+                                            },
+                                    )
+                                } else {
+                                    DesktopChatsPane(
+                                        container = container,
+                                        onOpenPairDialog = {
+                                            pairDialogInitialTab = 0
+                                            replaceCompanionName = null
+                                            showPairDialog = true
+                                        },
+                                        onOpenSettings = {},
+                                    )
+                                }
                             DesktopTab.SETTINGS ->
                                 DesktopSettingsPane(
                                     container = container,
@@ -555,6 +581,7 @@ private fun DesktopNavigationRail(
     unreadNotifications: Int,
     localIdentity: dev.zophop.plugin.p2p.P2pIdentity?,
     showCredentials: Boolean,
+    showApps: Boolean,
     showFindMyPhone: Boolean,
     isPhoneRinging: Boolean,
     isFindMyPhoneBusy: Boolean,
@@ -616,11 +643,13 @@ private fun DesktopNavigationRail(
                 icon = { Icon(Icons.Default.Lock, contentDescription = "Credentials") },
             )
         }
-        NavigationRailItem(
-            selected = selectedTab == DesktopTab.CYCLE_TRACKER,
-            onClick = { onSelectTab(DesktopTab.CYCLE_TRACKER) },
-            icon = { Icon(Icons.Default.Spa, contentDescription = "Cycle Tracker") },
-        )
+        if (showApps) {
+            NavigationRailItem(
+                selected = selectedTab == DesktopTab.APPS,
+                onClick = { onSelectTab(DesktopTab.APPS) },
+                icon = { Icon(Icons.Default.Apps, contentDescription = "Apps") },
+            )
+        }
         Spacer(Modifier.weight(1f))
         if (showFindMyPhone) {
             val tooltipText = if (isPhoneRinging) "Stop ringing phone" else "Find My Phone (ring)"

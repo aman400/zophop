@@ -303,6 +303,8 @@ fun MainAppScreen(
     var showChatSettingsScreen by rememberSaveable { mutableStateOf(false) }
     var showCallSettingsScreen by rememberSaveable { mutableStateOf(false) }
     var activeMiniAppId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingOpenPeriodLog by rememberSaveable { mutableStateOf(false) }
+    val pendingMiniAppLaunch by viewModel.pendingMiniAppLaunch.collectAsState()
     var selectedWorkflowsSubTab by rememberSaveable { mutableStateOf(WorkflowsSubTab.WORKFLOWS) }
     var isAppsSearchActive by rememberSaveable { mutableStateOf(false) }
     var appsSearchQuery by rememberSaveable { mutableStateOf("") }
@@ -319,6 +321,18 @@ fun MainAppScreen(
         }
     }
     var activeChatThread by remember { mutableStateOf<ChatOpenTarget?>(null) }
+    androidx.compose.runtime.LaunchedEffect(pendingMiniAppLaunch) {
+        val launch = pendingMiniAppLaunch
+        if (launch != null) {
+            activeChatThread = null
+            showNewChatScreen = false
+            showChatSettingsScreen = false
+            showCallSettingsScreen = false
+            activeMiniAppId = launch.appId
+            pendingOpenPeriodLog = launch.openPeriodLog
+            viewModel.clearPendingMiniAppLaunch()
+        }
+    }
     var isChatSearchActive by rememberSaveable { mutableStateOf(false) }
     var chatSearchQuery by rememberSaveable { mutableStateOf("") }
     var chatThreadFilter by rememberSaveable { mutableStateOf(ChatThreadFilter.ALL) }
@@ -771,12 +785,18 @@ fun MainAppScreen(
                         val screen =
                             dev.zophop.core.ui.miniapp.MiniAppUiRegistry.standaloneScreenFor(destination.appId)
                         if (screen != null) {
-                            screen.Screen(
-                                onBack = { activeMiniAppId = null },
-                                modifier = androidx.compose.ui.Modifier.fillMaxSize(),
-                            )
+                            androidx.compose.runtime.CompositionLocalProvider(
+                                dev.zophop.ui.periods.LocalOpenPeriodLogRequest provides pendingOpenPeriodLog,
+                                dev.zophop.ui.periods.LocalConsumePeriodLogRequest provides { pendingOpenPeriodLog = false },
+                            ) {
+                                screen.Screen(
+                                    onBack = { activeMiniAppId = null },
+                                    modifier = androidx.compose.ui.Modifier.fillMaxSize(),
+                                )
+                            }
                         } else {
                             androidx.compose.runtime.LaunchedEffect(destination.appId) {
+                                pendingOpenPeriodLog = false
                                 activeMiniAppId = null
                             }
                         }

@@ -258,7 +258,12 @@ internal fun DesktopFileBubbleContent(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         WavyLinearProgressIndicator(
-                            progress = if (pct > 0) ({ (pct / 100f).coerceIn(0f, 1f) }) else null,
+                            progress =
+                                when {
+                                    isPaused && pct <= 0 -> ({ 0f })
+                                    pct > 0 -> ({ (pct / 100f).coerceIn(0f, 1f) })
+                                    else -> null
+                                },
                             color = accentColor,
                             trackColor = metaColor.copy(alpha = 0.22f),
                             strokeWidth = 2.5.dp,

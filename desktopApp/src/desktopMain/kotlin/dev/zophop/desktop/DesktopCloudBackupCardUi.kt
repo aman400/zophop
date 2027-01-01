@@ -30,6 +30,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -909,6 +910,8 @@ fun DesktopCloudBackupCard(
         }
     }
 
+    var pendingDesktopRestore by remember { mutableStateOf<Pair<DesktopSnapshotRecord, List<String>>?>(null) }
+
     if (showHistoryDialog) {
         DesktopSnapshotHistoryDialog(
             loadPage = { page, pageSize ->
@@ -917,8 +920,19 @@ fun DesktopCloudBackupCard(
             onRestoreSnapshot = { snap ->
                 val brk = Base64.getDecoder().decode(brkB64)
                 try {
-                    withContext(Dispatchers.IO) {
-                        restoreDesktopCloudSnapshot(container, client, serverUrl, sessionToken, brk, snap)
+                    val manifest =
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                fetchDesktopCloudSnapshotManifest(client, serverUrl, sessionToken, brk, snap)
+                            }.getOrNull()
+                        }
+                    if (manifest != null && manifest.includesMiniApps && manifest.miniAppIds.isNotEmpty()) {
+                        pendingDesktopRestore = snap to manifest.miniAppIds
+                        "Choose mini apps to restore"
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            restoreDesktopCloudSnapshot(container, client, serverUrl, sessionToken, brk, snap)
+                        }
                     }
                 } finally {
                     brk.fill(0)
@@ -926,13 +940,105 @@ fun DesktopCloudBackupCard(
             },
             onRestoreComplete = { msg ->
                 statusMsg = msg
-                showHistoryDialog = false
+                if (pendingDesktopRestore == null) {
+                    showHistoryDialog = false
+                }
             },
             onDeleteSnapshot = { snap ->
                 withContext(Dispatchers.IO) { client.deleteSnapshot(serverUrl, sessionToken, snap.id) }
                 refreshCloudState()
             },
             onDismiss = { showHistoryDialog = false },
+        )
+    }
+
+    pendingDesktopRestore?.let { (snap, miniAppIds) ->
+        var selectedIds by remember(snap.id) { mutableStateOf(miniAppIds.toSet()) }
+        var restoring by remember(snap.id) { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { if (!restoring) pendingDesktopRestore = null },
+            title = { Text("Select Mini Apps to Restore") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "Choose which mini-app data to restore along with chats and automation config:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    miniAppIds.forEach { appId ->
+                        val plugin = dev.zophop.plugin.api.miniapp.MiniAppRegistry.getPlugin(appId)
+                        val label = plugin?.displayName ?: appId.substringAfterLast('.')
+                        val badge =
+                            when {
+                                plugin == null -> "Not installed"
+                                !dev.zophop.plugin.api.miniapp.MiniAppRegistry.isEnabled(appId) -> "Disabled"
+                                else -> null
+                            }
+                        val checked = appId in selectedIds
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                enabled = !restoring,
+                                onCheckedChange = {
+                                    selectedIds = if (checked) selectedIds - appId else selectedIds + appId
+                                },
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                if (badge != null) {
+                                    Text(badge, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !restoring,
+                    onClick = {
+                        restoring = true
+                        scope.launch {
+                            var brk: ByteArray? = null
+                            try {
+                                brk =
+                                    runCatching { Base64.getDecoder().decode(brkB64) }
+                                        .getOrElse { throw IllegalStateException("Cached backup key is invalid. Unlock backup again.") }
+                                val msg =
+                                    withContext(Dispatchers.IO) {
+                                        restoreDesktopCloudSnapshot(
+                                            container = container,
+                                            client = client,
+                                            serverUrl = serverUrl,
+                                            sessionToken = sessionToken,
+                                            brk = brk,
+                                            snap = snap,
+                                            selectedMiniAppIds = selectedIds,
+                                        )
+                                    }
+                                statusMsg = msg
+                            } catch (e: Exception) {
+                                statusMsg = "Restore failed: ${e.message}"
+                            } finally {
+                                brk?.fill(0)
+                                restoring = false
+                                pendingDesktopRestore = null
+                                showHistoryDialog = false
+                            }
+                        }
+                    },
+                ) {
+                    Text(if (restoring) "Restoring…" else "Restore")
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !restoring, onClick = { pendingDesktopRestore = null }) {
+                    Text("Cancel")
+                }
+            },
         )
     }
 }

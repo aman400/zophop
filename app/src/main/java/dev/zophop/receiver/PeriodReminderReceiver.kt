@@ -32,6 +32,9 @@ class PeriodReminderReceiver : BroadcastReceiver() {
         val openIntent =
             Intent(appContext, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("notification_id", notifId)
+                putExtra(EXTRA_OPEN_MINI_APP_ID, PeriodsMiniAppPlugin.APP_ID)
+                putExtra(EXTRA_OPEN_PERIOD_LOG, true)
             }
         val contentPendingIntent =
             PendingIntent.getActivity(
@@ -137,5 +140,7 @@ class PeriodReminderReceiver : BroadcastReceiver() {
 
     companion object {
         const val CHANNEL_ID = "zophop_periods_reminders"
+        const val EXTRA_OPEN_MINI_APP_ID = "open_mini_app_id"
+        const val EXTRA_OPEN_PERIOD_LOG = "open_period_log"
     }
 }

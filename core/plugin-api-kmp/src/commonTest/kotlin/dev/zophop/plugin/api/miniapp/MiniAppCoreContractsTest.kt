@@ -215,4 +215,48 @@ class MiniAppCoreContractsTest {
             storage.clear()
             assertTrue(storage.listKeys().isEmpty())
         }
+
+    @Test
+    fun miniAppRegistryRegistersCompanionPermissionsAndRespectsDefaults() {
+        CompanionPermissionRegistry.clear()
+        MiniAppRegistry.clear()
+        val plugin =
+            object : MiniAppPlugin {
+                override val appId: String = "dev.zophop.miniapp.test_perms"
+                override val displayName: String = "Test Perms"
+                override val description: String = "Test"
+
+                override fun companionPermissions(): List<CompanionPermissionSpec> =
+                    listOf(
+                        CompanionPermissionSpec(
+                            key = "TEST_PERM_ON",
+                            title = "On by default",
+                            description = "Enabled",
+                            groupId = "test_group",
+                            groupTitle = "Test Group",
+                            iconKey = "apps",
+                            defaultGranted = true,
+                            appId = appId,
+                        ),
+                        CompanionPermissionSpec(
+                            key = "TEST_PERM_OFF",
+                            title = "Off by default",
+                            description = "Disabled",
+                            groupId = "test_group",
+                            groupTitle = "Test Group",
+                            iconKey = "lock",
+                            defaultGranted = false,
+                            appId = appId,
+                        ),
+                    )
+            }
+        MiniAppRegistry.register(plugin)
+        assertTrue(CompanionPermissionRegistry.isValid("TEST_PERM_ON"))
+        assertTrue(CompanionPermissionRegistry.isValid("TEST_PERM_OFF"))
+        assertTrue("TEST_PERM_ON" in CompanionPermissionRegistry.defaultKeys())
+        assertFalse("TEST_PERM_OFF" in CompanionPermissionRegistry.defaultKeys())
+        assertEquals(2, CompanionPermissionRegistry.permissionsForApp(plugin.appId).size)
+        CompanionPermissionRegistry.clear()
+        MiniAppRegistry.clear()
+    }
 }

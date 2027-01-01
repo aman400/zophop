@@ -58,7 +58,7 @@
 # Keep ChatNotificationHelper method invoked via reflection from PlatformEngine.android.kt
 -keep class dev.zophop.domain.engine.executors.ChatNotificationHelper {
     public static final ** INSTANCE;
-    public ** dispatchChatNotification(android.content.Context, dev.zophop.domain.engine.ChatNotifyMode, java.lang.String, java.lang.String, dev.zophop.data.ChatMessageEntity, java.util.List, java.lang.String);
+    public ** dispatchChatNotification(android.content.Context, dev.zophop.domain.engine.executors.ChatNotifyMode, java.lang.String, java.lang.String, dev.zophop.data.ChatMessageEntity, java.util.List, java.lang.String);
 }
 
 # Keep ChatMediaStore methods accessed via reflection from PlatformTransfer.android.kt
@@ -100,7 +100,6 @@
 }
 -keepclassmembers class dev.zophop.domain.model.Credential {
     public java.util.Map getDataMap();
-    public java.lang.String getConfigJson();
 }
 -keep @kotlinx.serialization.Serializable class dev.zophop.** { *; }
 -keepclassmembers @kotlinx.serialization.Serializable class dev.zophop.** {

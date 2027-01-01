@@ -316,7 +316,7 @@ class PeriodAttachmentSourcePlugin(
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
-                            text = "Notes, symptoms, moods, BBT, LH tests, intimacy & pregnancy tests are never shared.",
+                            text = "Notes, symptoms, moods, morning temp, ovulation tests, intimacy & pregnancy tests are never shared.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -697,7 +697,7 @@ private fun CycleShareDetailsSheet(
                     ) {
                         Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                         Text(
-                            text = "Sharing scope: ${PartnerShareScope.displayLabel(payload.shareScope)}. Private notes, symptoms, moods, BBT, LH tests, intimacy, and pregnancy tests are never included.",
+                            text = "Sharing scope: ${PartnerShareScope.displayLabel(payload.shareScope)}. Private notes, symptoms, moods, morning temp, ovulation tests, intimacy, and pregnancy tests are never included.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

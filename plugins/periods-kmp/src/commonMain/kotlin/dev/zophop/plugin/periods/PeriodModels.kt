@@ -81,8 +81,8 @@ object OvulationSource {
     fun displayLabel(source: String): String =
         when (source) {
             CONFIRMED -> "Confirmed"
-            BBT_SHIFT -> "BBT Shift"
-            LH_PEAK -> "LH Peak"
+            BBT_SHIFT -> "Temp Shift"
+            LH_PEAK -> "Ovulation Test"
             else -> "Estimated"
         }
 }
@@ -473,4 +473,5 @@ data class PeriodsBackupSnapshot(
     val dailyLogs: List<DailyCycleLog> = emptyList(),
     val settings: PeriodSettings = PeriodSettings(),
     val partnerShares: List<PartnerShareConfig> = emptyList(),
+    val incomingPartnerSnapshots: List<SharedCycleSnapshot> = emptyList(),
 )

@@ -330,6 +330,14 @@ internal data class DesktopBackupPayload(
 )
 
 @Serializable
+internal data class DesktopMiniAppBackupPayload(
+    val schemaVersion: Int = 1,
+    val payloadJson: String = "",
+    val itemCount: Int = 0,
+    val displayName: String = "",
+)
+
+@Serializable
 internal data class DesktopCloudSnapshotManifest(
     val snapshotId: String,
     val createdAt: Long,
@@ -356,6 +364,10 @@ internal data class DesktopCloudSnapshotManifest(
     val schemaVersion: Int = 1,
     val appVersion: String = "",
     val minAppVersion: String = "",
+    val includesMiniApps: Boolean = false,
+    val miniAppCount: Int = 0,
+    val miniAppIds: List<String> = emptyList(),
+    val miniAppObjectKeys: Map<String, String> = emptyMap(),
 )
 
 @Serializable
@@ -370,6 +382,7 @@ internal data class DesktopBackupConfigBundle(
     val preconditions: List<PreconditionEntity> = emptyList(),
     val appVersion: String = "",
     val minAppVersion: String = "",
+    val miniAppSections: Map<String, DesktopMiniAppBackupPayload> = emptyMap(),
 )
 
 internal const val DESKTOP_MAX_SUPPORTED_CLOUD_SCHEMA_VERSION = 1

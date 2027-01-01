@@ -40,7 +40,7 @@ interface MiniAppStorageDao {
     @Query("SELECT storageKey FROM mini_app_storage WHERE appId = :appId ORDER BY storageKey ASC")
     suspend fun listKeys(appId: String): List<String>
 
-    @Query("SELECT storageKey FROM mini_app_storage WHERE appId = :appId AND storageKey LIKE :prefix || '%' ORDER BY storageKey ASC")
+    @Query("SELECT storageKey FROM mini_app_storage WHERE appId = :appId AND storageKey LIKE :prefix || '%' ESCAPE '\\' ORDER BY storageKey ASC")
     suspend fun listKeysWithPrefix(
         appId: String,
         prefix: String,

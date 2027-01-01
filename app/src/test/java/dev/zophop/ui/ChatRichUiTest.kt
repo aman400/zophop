@@ -46,8 +46,10 @@ import dev.zophop.ui.chats.ChatsScreen
 import dev.zophop.ui.chats.ConnectedChatDevice
 import dev.zophop.ui.chats.PreparedMediaAttachment
 import dev.zophop.ui.chats.formatDateSeparator
+import dev.zophop.ui.chats.resetChatComposerSessionsForTesting
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -91,6 +93,11 @@ internal fun createTinyJpegBytes(): ByteArray {
 class ChatRichUiTest {
     @get:Rule
     val composeTestRule = createComposeRule()
+
+    @Before
+    fun resetComposerSessions() {
+        resetChatComposerSessionsForTesting()
+    }
 
     @Test
     fun longPressMessage_showsQuickReactionBar_andTogglesReaction() {

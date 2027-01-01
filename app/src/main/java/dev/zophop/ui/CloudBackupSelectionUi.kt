@@ -25,8 +25,10 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -68,6 +70,9 @@ import dev.zophop.feature.backup.BackupDependencyResolver
 import dev.zophop.feature.backup.ExportOptions
 import dev.zophop.feature.backup.ImportConflictStrategy
 import dev.zophop.feature.backup.MediaBackupFilter
+import dev.zophop.feature.backup.MiniAppBackupInfo
+import dev.zophop.plugin.api.miniapp.MiniAppBackupPolicy
+import dev.zophop.plugin.api.miniapp.MiniAppRegistry
 import dev.zophop.ui.credentials.resolveBackupServerToken
 import dev.zophop.ui.credentials.resolveBackupServerUrl
 import dev.zophop.worker.backup.CloudBackupFrequency
@@ -92,17 +97,22 @@ internal data class BackupSelectionState(
     val includeVideos: Boolean,
     val includeAudio: Boolean,
     val includeDocs: Boolean,
+    val includeMiniApps: Boolean = true,
+    val customMiniAppSelection: Boolean = false,
+    val selectedMiniAppIds: Set<String> = emptySet(),
 ) {
     fun hasAnySelection(
         totalWorkflows: Int,
         totalPreconditions: Int,
         totalCredentials: Int,
+        totalMiniApps: Int = 0,
     ): Boolean {
         val wfSelected = includeWorkflows && totalWorkflows > 0 && (!customWorkflowSelection || selectedWorkflowIds.isNotEmpty())
         val precSelected = includePreconditions && totalPreconditions > 0 && (!customPreconditionSelection || selectedPreconditionIds.isNotEmpty())
         val credSelected = includeCredentials && totalCredentials > 0 && (!customCredentialSelection || selectedCredentialIds.isNotEmpty())
         val mediaSelected = includeMedia && (includePhotos || includeVideos || includeAudio || includeDocs)
-        return wfSelected || precSelected || credSelected || includeChats || mediaSelected
+        val miniAppSelected = includeMiniApps && totalMiniApps > 0 && (!customMiniAppSelection || selectedMiniAppIds.isNotEmpty())
+        return wfSelected || precSelected || credSelected || includeChats || mediaSelected || miniAppSelected
     }
 }
 
@@ -118,11 +128,14 @@ internal fun RestoreOptionsDialog(
     hasCredentials: Boolean,
     hasChats: Boolean,
     hasMedia: Boolean,
+    hasMiniApps: Boolean = false,
     workflowsCount: Int? = null,
     preconditionsCount: Int? = null,
     credentialsCount: Int? = null,
     messagesCount: Int? = null,
     mediaCount: Int? = null,
+    miniAppsCount: Int? = null,
+    miniAppIds: List<String> = emptyList(),
     onDismiss: () -> Unit,
     onConfirmRestore: (
         restoreWorkflows: Boolean,
@@ -130,6 +143,8 @@ internal fun RestoreOptionsDialog(
         restoreCredentials: Boolean,
         restoreChats: Boolean,
         restoreMedia: Boolean,
+        restoreMiniApps: Boolean,
+        selectedMiniAppIds: Set<String>?,
         strategy: ImportConflictStrategy,
         passphrase: String,
     ) -> Unit,
@@ -139,22 +154,34 @@ internal fun RestoreOptionsDialog(
     var restoreCredentials by remember { mutableStateOf(hasCredentials) }
     var restoreChats by remember { mutableStateOf(hasChats) }
     var restoreMedia by remember { mutableStateOf(hasMedia) }
+    var restoreMiniApps by remember { mutableStateOf(hasMiniApps) }
+    var selectedMiniAppIds by remember(miniAppIds) { mutableStateOf(miniAppIds.toSet()) }
     var strategy by remember { mutableStateOf(ImportConflictStrategy.SKIP_EXISTING) }
     var passphrase by remember { mutableStateOf(initialPassphrase) }
     var showPassphrase by remember { mutableStateOf(false) }
 
-    val selectedCount =
-        listOf(restoreWorkflows, restorePreconditions, restoreCredentials, restoreChats, restoreMedia).count { it }
-    val allAvailableSelected =
-        (!hasWorkflows || restoreWorkflows) &&
-            (!hasPreconditions || restorePreconditions) &&
-            (!hasCredentials || restoreCredentials) &&
-            (!hasChats || restoreChats) &&
-            (!hasMedia || restoreMedia)
-    val chatsOnlySelected =
-        !restoreWorkflows && !restorePreconditions && !restoreCredentials && (restoreChats || restoreMedia)
-    val automationOnlySelected =
-        (restoreWorkflows || restorePreconditions || restoreCredentials) && !restoreChats && !restoreMedia
+    val summaryState =
+        computeRestoreSelectionSummary(
+            hasWorkflows = hasWorkflows,
+            hasPreconditions = hasPreconditions,
+            hasCredentials = hasCredentials,
+            hasChats = hasChats,
+            hasMedia = hasMedia,
+            hasMiniApps = hasMiniApps,
+            miniAppIds = miniAppIds,
+            restoreWorkflows = restoreWorkflows,
+            restorePreconditions = restorePreconditions,
+            restoreCredentials = restoreCredentials,
+            restoreChats = restoreChats,
+            restoreMedia = restoreMedia,
+            restoreMiniApps = restoreMiniApps,
+            selectedMiniAppIds = selectedMiniAppIds,
+        )
+    val effectiveRestoreMiniApps = summaryState.effectiveRestoreMiniApps
+    val selectedCount = summaryState.selectedCount
+    val allAvailableSelected = summaryState.allAvailableSelected
+    val chatsOnlySelected = summaryState.chatsOnlySelected
+    val automationOnlySelected = summaryState.automationOnlySelected
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -176,6 +203,8 @@ internal fun RestoreOptionsDialog(
                             restoreCredentials,
                             restoreChats,
                             restoreMedia,
+                            effectiveRestoreMiniApps,
+                            if (effectiveRestoreMiniApps && miniAppIds.isNotEmpty()) selectedMiniAppIds else null,
                             strategy,
                             passphrase,
                         )
@@ -209,6 +238,8 @@ internal fun RestoreOptionsDialog(
                         restoreCredentials = hasCredentials
                         restoreChats = hasChats
                         restoreMedia = hasMedia
+                        restoreMiniApps = hasMiniApps
+                        selectedMiniAppIds = miniAppIds.toSet()
                     },
                     onSelectChatsOnly = {
                         restoreWorkflows = false
@@ -216,6 +247,7 @@ internal fun RestoreOptionsDialog(
                         restoreCredentials = false
                         restoreChats = hasChats
                         restoreMedia = hasMedia
+                        restoreMiniApps = false
                     },
                     onSelectAutomationOnly = {
                         restoreWorkflows = hasWorkflows
@@ -223,6 +255,7 @@ internal fun RestoreOptionsDialog(
                         restoreCredentials = hasCredentials
                         restoreChats = false
                         restoreMedia = false
+                        restoreMiniApps = false
                     },
                 )
 
@@ -255,6 +288,31 @@ internal fun RestoreOptionsDialog(
                     onToggleMedia = { restoreMedia = it },
                     countSubtitle = ::formatRestoreCountSubtitle,
                 )
+
+                if (hasMiniApps) {
+                    RestoreMiniAppsCard(
+                        miniAppsCount = miniAppsCount,
+                        miniAppIds = miniAppIds,
+                        restoreMiniApps = restoreMiniApps,
+                        selectedMiniAppIds = selectedMiniAppIds,
+                        onToggleMiniApps = { enabled ->
+                            restoreMiniApps = enabled
+                            if (enabled && selectedMiniAppIds.isEmpty()) {
+                                selectedMiniAppIds = miniAppIds.toSet()
+                            }
+                        },
+                        onToggleMiniAppId = { appId ->
+                            val next =
+                                if (appId in selectedMiniAppIds) {
+                                    selectedMiniAppIds - appId
+                                } else {
+                                    selectedMiniAppIds + appId
+                                }
+                            selectedMiniAppIds = next
+                            restoreMiniApps = next.isNotEmpty()
+                        },
+                    )
+                }
 
                 // Conflict Resolution cards
                 RestoreConflictCard(
@@ -592,6 +650,7 @@ internal fun LocalArchiveExportDialog(
     allWorkflows: List<Workflow>,
     allPreconditions: List<PreconditionEntity>,
     allVaultCredentials: List<Credential>,
+    allMiniApps: List<MiniAppBackupInfo> = emptyList(),
     initialPassphrase: String,
     onDismiss: () -> Unit,
     onConfirmExport: (ExportOptions) -> Unit,
@@ -615,9 +674,13 @@ internal fun LocalArchiveExportDialog(
                 includeVideos = false,
                 includeAudio = true,
                 includeDocs = true,
+                includeMiniApps = true,
+                customMiniAppSelection = false,
+                selectedMiniAppIds = emptySet(),
             ),
         )
     }
+    var showOptInUnencryptedWarning by remember { mutableStateOf(false) }
     var passphrase by remember { mutableStateOf(initialPassphrase) }
     var showPassphrase by remember { mutableStateOf(false) }
 
@@ -663,7 +726,7 @@ internal fun LocalArchiveExportDialog(
         }
     val autoCredCount = if (selection.autoIncludeDependencies) (wfDeps.credentialIds + precCredDeps).size else 0
     val autoPrecCount = if (selection.autoIncludeDependencies) wfDeps.preconditionIds.size else 0
-    val hasAnySelection = selection.hasAnySelection(allWorkflows.size, allPreconditions.size, allVaultCredentials.size)
+    val hasAnySelection = selection.hasAnySelection(allWorkflows.size, allPreconditions.size, allVaultCredentials.size, allMiniApps.size)
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -697,22 +760,12 @@ internal fun LocalArchiveExportDialog(
                         Button(
                             enabled = hasAnySelection,
                             onClick = {
-                                onConfirmExport(
-                                    ExportOptions(
-                                        includeWorkflows = selection.includeWorkflows,
-                                        includeCredentials = selection.includeCredentials,
-                                        includePreconditions = selection.includePreconditions,
-                                        selectedWorkflowIds = if (selection.customWorkflowSelection) selection.selectedWorkflowIds else null,
-                                        selectedCredentialIds = if (selection.customCredentialSelection) selection.selectedCredentialIds else null,
-                                        selectedPreconditionIds = if (selection.customPreconditionSelection) selection.selectedPreconditionIds else null,
-                                        autoIncludeDependencies = selection.autoIncludeDependencies,
-                                        includeChats = selection.includeChats,
-                                        includeMedia = selection.includeMedia,
-                                        mediaFilter = MediaBackupFilter(selection.includePhotos, selection.includeVideos, selection.includeAudio, selection.includeDocs),
-                                        encryptSecrets = passphrase.isNotBlank(),
-                                        password = passphrase.takeIf { it.isNotBlank() },
-                                    ),
-                                )
+                                val selectedOptInApps = findSelectedOptInMiniApps(allMiniApps, selection)
+                                if (passphrase.isBlank() && selectedOptInApps.isNotEmpty()) {
+                                    showOptInUnencryptedWarning = true
+                                } else {
+                                    onConfirmExport(buildLocalExportOptions(selection, passphrase, allowOptInUnencrypted = false))
+                                }
                             },
                             modifier = Modifier.weight(1.3f),
                         ) {
@@ -735,6 +788,7 @@ internal fun LocalArchiveExportDialog(
                     allWorkflows = allWorkflows,
                     allPreconditions = allPreconditions,
                     allVaultCredentials = allVaultCredentials,
+                    allMiniApps = allMiniApps,
                     includeWorkflows = selection.includeWorkflows,
                     customWorkflowSelection = selection.customWorkflowSelection,
                     selectedWorkflowIds = selection.selectedWorkflowIds,
@@ -755,6 +809,9 @@ internal fun LocalArchiveExportDialog(
                     includeVideos = selection.includeVideos,
                     includeAudio = selection.includeAudio,
                     includeDocs = selection.includeDocs,
+                    includeMiniApps = selection.includeMiniApps,
+                    customMiniAppSelection = selection.customMiniAppSelection,
+                    selectedMiniAppIds = selection.selectedMiniAppIds,
                     onUpdate = { selection = it },
                 )
 
@@ -796,6 +853,121 @@ internal fun LocalArchiveExportDialog(
             }
         }
     }
+
+    if (showOptInUnencryptedWarning) {
+        OptInUnencryptedExportDialog(
+            sensitiveNames = findSelectedOptInMiniApps(allMiniApps, selection).joinToString(", ") { it.displayName },
+            onConfirm = {
+                showOptInUnencryptedWarning = false
+                onConfirmExport(buildLocalExportOptions(selection, passphrase = "", allowOptInUnencrypted = true))
+            },
+            onDismiss = { showOptInUnencryptedWarning = false },
+        )
+    }
+}
+
+private data class RestoreSelectionSummary(
+    val effectiveRestoreMiniApps: Boolean,
+    val selectedCount: Int,
+    val allAvailableSelected: Boolean,
+    val chatsOnlySelected: Boolean,
+    val automationOnlySelected: Boolean,
+)
+
+private fun computeRestoreSelectionSummary(
+    hasWorkflows: Boolean,
+    hasPreconditions: Boolean,
+    hasCredentials: Boolean,
+    hasChats: Boolean,
+    hasMedia: Boolean,
+    hasMiniApps: Boolean,
+    miniAppIds: List<String>,
+    restoreWorkflows: Boolean,
+    restorePreconditions: Boolean,
+    restoreCredentials: Boolean,
+    restoreChats: Boolean,
+    restoreMedia: Boolean,
+    restoreMiniApps: Boolean,
+    selectedMiniAppIds: Set<String>,
+): RestoreSelectionSummary {
+    val effectiveMiniApps = restoreMiniApps && (miniAppIds.isEmpty() || selectedMiniAppIds.isNotEmpty())
+    val hasAnyCore = restoreWorkflows || restorePreconditions || restoreCredentials
+    val hasAnyMessaging = restoreChats || restoreMedia
+    val miniAppsComplete = !hasMiniApps || (restoreMiniApps && (miniAppIds.isEmpty() || selectedMiniAppIds.size == miniAppIds.size))
+    return RestoreSelectionSummary(
+        effectiveRestoreMiniApps = effectiveMiniApps,
+        selectedCount =
+            listOf(restoreWorkflows, restorePreconditions, restoreCredentials, restoreChats, restoreMedia, effectiveMiniApps)
+                .count { it },
+        allAvailableSelected =
+            (!hasWorkflows || restoreWorkflows) &&
+                (!hasPreconditions || restorePreconditions) &&
+                (!hasCredentials || restoreCredentials) &&
+                (!hasChats || restoreChats) &&
+                (!hasMedia || restoreMedia) &&
+                miniAppsComplete,
+        chatsOnlySelected = !hasAnyCore && !effectiveMiniApps && hasAnyMessaging,
+        automationOnlySelected = hasAnyCore && !hasAnyMessaging && !effectiveMiniApps,
+    )
+}
+
+private fun findSelectedOptInMiniApps(
+    allMiniApps: List<MiniAppBackupInfo>,
+    selection: BackupSelectionState,
+): List<MiniAppBackupInfo> =
+    if (!selection.includeMiniApps || !selection.customMiniAppSelection) {
+        emptyList()
+    } else {
+        allMiniApps.filter { app ->
+            app.policy == MiniAppBackupPolicy.OPT_IN_ENCRYPTED && app.appId in selection.selectedMiniAppIds
+        }
+    }
+
+private fun buildLocalExportOptions(
+    selection: BackupSelectionState,
+    passphrase: String,
+    allowOptInUnencrypted: Boolean,
+): ExportOptions =
+    ExportOptions(
+        includeWorkflows = selection.includeWorkflows,
+        includeCredentials = selection.includeCredentials,
+        includePreconditions = selection.includePreconditions,
+        includeMiniApps = selection.includeMiniApps,
+        selectedWorkflowIds = if (selection.customWorkflowSelection) selection.selectedWorkflowIds else null,
+        selectedCredentialIds = if (selection.customCredentialSelection) selection.selectedCredentialIds else null,
+        selectedPreconditionIds = if (selection.customPreconditionSelection) selection.selectedPreconditionIds else null,
+        selectedMiniAppIds = if (selection.customMiniAppSelection) selection.selectedMiniAppIds else null,
+        autoIncludeDependencies = selection.autoIncludeDependencies,
+        includeChats = selection.includeChats,
+        includeMedia = selection.includeMedia,
+        mediaFilter = MediaBackupFilter(selection.includePhotos, selection.includeVideos, selection.includeAudio, selection.includeDocs),
+        encryptSecrets = passphrase.isNotBlank(),
+        password = passphrase.takeIf { it.isNotBlank() },
+        allowOptInEncryptedUnencrypted = allowOptInUnencrypted,
+    )
+
+@Composable
+private fun OptInUnencryptedExportDialog(
+    sensitiveNames: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Export Sensitive Mini-App Data Unencrypted?") },
+        text = {
+            Text(
+                "$sensitiveNames contains sensitive data marked for encrypted backups. " +
+                    "Exporting without a passphrase will store it in plaintext inside the archive file.",
+            )
+        },
+        confirmButton = {
+            Button(onClick = onConfirm) { Text("Export Anyway") }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
 }
 
 internal enum class BackupPickerTarget {
@@ -810,6 +982,7 @@ internal fun BackupItemsSelectionSection(
     allWorkflows: List<Workflow>,
     allPreconditions: List<PreconditionEntity>,
     allVaultCredentials: List<Credential>,
+    allMiniApps: List<MiniAppBackupInfo> = emptyList(),
     includeWorkflows: Boolean,
     customWorkflowSelection: Boolean,
     selectedWorkflowIds: Set<String>,
@@ -830,6 +1003,9 @@ internal fun BackupItemsSelectionSection(
     includeVideos: Boolean,
     includeAudio: Boolean,
     includeDocs: Boolean,
+    includeMiniApps: Boolean = true,
+    customMiniAppSelection: Boolean = false,
+    selectedMiniAppIds: Set<String> = emptySet(),
     onUpdate: (BackupSelectionState) -> Unit,
 ) {
     var activePicker by remember { mutableStateOf<BackupPickerTarget?>(null) }
@@ -852,6 +1028,9 @@ internal fun BackupItemsSelectionSection(
             includeVideos = includeVideos,
             includeAudio = includeAudio,
             includeDocs = includeDocs,
+            includeMiniApps = includeMiniApps,
+            customMiniAppSelection = customMiniAppSelection,
+            selectedMiniAppIds = selectedMiniAppIds,
         )
 
     val isEverything =
@@ -861,11 +1040,12 @@ internal fun BackupItemsSelectionSection(
             !customPreconditionSelection &&
             includeCredentials &&
             !customCredentialSelection &&
-            includeChats
+            includeChats &&
+            includeMiniApps
     val isChatsOnly =
-        !includeWorkflows && !includePreconditions && !includeCredentials && (includeChats || includeMedia)
+        !includeWorkflows && !includePreconditions && !includeCredentials && !includeMiniApps && (includeChats || includeMedia)
     val isAutomationOnly =
-        (includeWorkflows || includePreconditions || includeCredentials) && !includeChats && !includeMedia
+        (includeWorkflows || includePreconditions || includeCredentials) && !includeChats && !includeMedia && !includeMiniApps
 
     fun formatCategorySubtitle(
         total: Int,
@@ -880,7 +1060,7 @@ internal fun BackupItemsSelectionSection(
             else -> "$selected of $total selected"
         }
 
-    val summaryParts = buildBackupSummaryParts(current, allWorkflows, allPreconditions, allVaultCredentials)
+    val summaryParts = buildBackupSummaryParts(current, allWorkflows, allPreconditions, allVaultCredentials, allMiniApps)
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         BackupPresetsRow(
@@ -911,6 +1091,14 @@ internal fun BackupItemsSelectionSection(
             mediaSubtitle = mediaSubtitle,
             onUpdate = onUpdate,
         )
+
+        if (allMiniApps.isNotEmpty()) {
+            BackupMiniAppsGroup(
+                allMiniApps = allMiniApps,
+                current = current,
+                onUpdate = onUpdate,
+            )
+        }
     }
 
     BackupItemPickerHost(
@@ -1375,6 +1563,9 @@ internal fun persistBackupOptions(
         .putBoolean(CloudBackupPrefs.KEY_INCLUDE_CREDENTIALS, selection.includeCredentials)
         .putBoolean(CloudBackupPrefs.KEY_CREDENTIAL_SELECTION_CUSTOM, selection.customCredentialSelection)
         .putStringSet(CloudBackupPrefs.KEY_SELECTED_CREDENTIAL_IDS, selection.selectedCredentialIds)
+        .putBoolean(CloudBackupPrefs.KEY_INCLUDE_MINI_APPS, selection.includeMiniApps)
+        .putBoolean(CloudBackupPrefs.KEY_MINI_APP_SELECTION_CUSTOM, selection.customMiniAppSelection)
+        .putStringSet(CloudBackupPrefs.KEY_SELECTED_MINI_APP_IDS, selection.selectedMiniAppIds)
         .putBoolean(CloudBackupPrefs.KEY_AUTO_INCLUDE_DEPS, selection.autoIncludeDependencies)
         .putBoolean(CloudBackupPrefs.KEY_INCLUDE_CHATS, selection.includeChats)
         .putBoolean(CloudBackupPrefs.KEY_INCLUDE_MEDIA, selection.includeMedia)
@@ -1399,6 +1590,7 @@ internal fun buildBackupSummaryParts(
     allWorkflows: List<Workflow>,
     allPreconditions: List<PreconditionEntity>,
     allVaultCredentials: List<Credential>,
+    allMiniApps: List<MiniAppBackupInfo> = emptyList(),
 ): List<String> =
     buildList {
         formatSummaryPart(current.includeWorkflows, current.customWorkflowSelection, current.selectedWorkflowIds.size, allWorkflows.size, "workflow")?.let(::add)
@@ -1406,6 +1598,15 @@ internal fun buildBackupSummaryParts(
         formatSummaryPart(current.includeCredentials, current.customCredentialSelection, current.selectedCredentialIds.size, allVaultCredentials.size, "credential")?.let(::add)
         if (current.includeChats) add("Chats")
         if (current.includeMedia) add("Media")
+        if (current.includeMiniApps && allMiniApps.isNotEmpty()) {
+            val count =
+                if (current.customMiniAppSelection) {
+                    allMiniApps.count { it.appId in current.selectedMiniAppIds }
+                } else {
+                    allMiniApps.count { it.policy == MiniAppBackupPolicy.INCLUDED_BY_DEFAULT && it.isEnabled }
+                }
+            if (count > 0) add("$count app(s)")
+        }
     }
 
 internal fun formatSummaryPart(
@@ -1664,6 +1865,196 @@ internal fun BackupItemPickerDialog(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun BackupMiniAppsGroup(
+    allMiniApps: List<MiniAppBackupInfo>,
+    current: BackupSelectionState,
+    onUpdate: (BackupSelectionState) -> Unit,
+) {
+    val defaultIds =
+        allMiniApps
+            .filter { it.policy == MiniAppBackupPolicy.INCLUDED_BY_DEFAULT && it.isEnabled }
+            .map { it.appId }
+            .toSet()
+    val effectiveSelectedIds =
+        if (current.customMiniAppSelection) current.selectedMiniAppIds else defaultIds
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        "Mini Apps",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text =
+                            if (!current.includeMiniApps) {
+                                "Not included"
+                            } else {
+                                "${effectiveSelectedIds.count { id -> allMiniApps.any { it.appId == id } }} of ${allMiniApps.size} app(s) selected"
+                            },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = current.includeMiniApps,
+                    onCheckedChange = { onUpdate(current.copy(includeMiniApps = it)) },
+                )
+            }
+            if (current.includeMiniApps) {
+                HorizontalDivider()
+                allMiniApps.forEach { app ->
+                    val checked = app.appId in effectiveSelectedIds
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    val nextSet = if (checked) effectiveSelectedIds - app.appId else effectiveSelectedIds + app.appId
+                                    onUpdate(
+                                        current.copy(
+                                            customMiniAppSelection = true,
+                                            selectedMiniAppIds = nextSet,
+                                        ),
+                                    )
+                                }
+                                .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = checked,
+                            onCheckedChange = {
+                                val nextSet = if (checked) effectiveSelectedIds - app.appId else effectiveSelectedIds + app.appId
+                                onUpdate(
+                                    current.copy(
+                                        customMiniAppSelection = true,
+                                        selectedMiniAppIds = nextSet,
+                                    ),
+                                )
+                            },
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = app.displayName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            val badges =
+                                buildList {
+                                    add("${app.itemCount} item(s)")
+                                    if (app.policy == MiniAppBackupPolicy.OPT_IN_ENCRYPTED) add("Encrypted opt-in")
+                                    if (!app.isEnabled) add("Disabled")
+                                }
+                            Text(
+                                text = badges.joinToString(" • "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun RestoreMiniAppsCard(
+    miniAppsCount: Int?,
+    miniAppIds: List<String>,
+    restoreMiniApps: Boolean,
+    selectedMiniAppIds: Set<String> = miniAppIds.toSet(),
+    onToggleMiniApps: (Boolean) -> Unit,
+    onToggleMiniAppId: (String) -> Unit = {},
+) {
+    val subtitle =
+        when {
+            miniAppIds.isNotEmpty() && !restoreMiniApps -> "Not restoring"
+            miniAppIds.isNotEmpty() -> "${selectedMiniAppIds.count { it in miniAppIds }} of ${miniAppIds.size} selected"
+            miniAppsCount != null && miniAppsCount > 0 -> "$miniAppsCount mini app(s) included"
+            else -> "Included in backup"
+        }
+    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                "Mini Apps",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            BackupCategoryToggleRow(
+                icon = Icons.Default.Tune,
+                title = "Mini App Data",
+                subtitle = subtitle,
+                checked = restoreMiniApps,
+                enabled = true,
+                onCheckedChange = onToggleMiniApps,
+            )
+            if (restoreMiniApps && miniAppIds.isNotEmpty()) {
+                HorizontalDivider()
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    miniAppIds.forEach { appId ->
+                        val plugin = MiniAppRegistry.getPlugin(appId)
+                        val displayName = plugin?.displayName ?: appId.substringAfterLast('.')
+                        val checked = appId in selectedMiniAppIds
+                        val badge =
+                            when {
+                                plugin == null -> "Not installed"
+                                !MiniAppRegistry.isEnabled(appId) -> "Disabled (will restore & notify)"
+                                else -> null
+                            }
+                        Row(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onToggleMiniAppId(appId) }
+                                    .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { onToggleMiniAppId(appId) },
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = displayName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                if (badge != null) {
+                                    Text(
+                                        text = badge,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
                     }

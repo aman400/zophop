@@ -5,6 +5,7 @@ package dev.zophop.ui.apps
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.widget.Toast
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.PlayArrow
@@ -67,6 +69,9 @@ import dev.zophop.plugin.immich.ImmichBrandIcon
 import dev.zophop.plugin.immich.ImmichClient
 import dev.zophop.plugin.immich.ImmichConnectionConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 
 private const val PREVIEW_ASSET_COUNT = 6
@@ -97,6 +102,7 @@ internal fun ImmichAppExtensionCard(
     val context = LocalContext.current
     var showCredMenu by remember { mutableStateOf(false) }
     var showGalleryPreview by remember { mutableStateOf(false) }
+    var showDesktopPermissions by remember { mutableStateOf(false) }
 
     val selectedCred =
         remember(immichCredentials, selectedCredentialId) {
@@ -269,7 +275,29 @@ internal fun ImmichAppExtensionCard(
                     )
                 }
             }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+            TextButton(
+                onClick = { showDesktopPermissions = true },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Computer,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Desktop Companion Permissions")
+            }
         }
+    }
+
+    if (showDesktopPermissions) {
+        dev.zophop.ui.p2p.MiniAppCompanionPermissionsSheet(
+            appId = dev.zophop.plugin.immich.ImmichMiniAppPlugin.APP_ID,
+            appDisplayName = "Immich",
+            onDismiss = { showDesktopPermissions = false },
+        )
     }
 
     if (showGalleryPreview && activeConfig != null) {
@@ -315,7 +343,7 @@ private fun ImmichLibraryPreviewWindow(
         modifier = Modifier.fillMaxWidth().testTag("apps_immich_preview_window"),
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(12.dp).animateContentSize(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
@@ -352,9 +380,28 @@ private fun ImmichLibraryPreviewWindow(
             when {
                 isLoading -> {
                     Box(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         contentAlignment = Alignment.Center,
                     ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            repeat(2) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    repeat(PREVIEW_COLUMNS) {
+                                        Box(
+                                            modifier =
+                                                Modifier
+                                                    .weight(1f)
+                                                    .aspectRatio(1f)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f)),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
                     }
                 }
@@ -491,27 +538,32 @@ private suspend fun loadImmichPreviewEntries(
                 page = 1,
                 size = PREVIEW_ASSET_COUNT,
             ).map { assets ->
-                assets.map { asset ->
-                    val bytes =
-                        ImmichClient.getThumbnailBytes(
-                            serverUrl = config.serverUrl,
-                            apiKey = config.apiKey,
-                            assetId = asset.id,
-                        )
-                    val bitmap =
-                        bytes?.let {
-                            runCatching {
-                                BitmapFactory.decodeByteArray(
-                                    it,
-                                    0,
-                                    it.size,
-                                    BitmapFactory.Options().apply {
-                                        inPreferredConfig = Bitmap.Config.RGB_565
-                                    },
-                                )?.asImageBitmap()
-                            }.getOrNull()
-                        }
-                    ImmichPreviewEntry(asset = asset, thumbnail = bitmap)
+                coroutineScope {
+                    assets
+                        .map { asset ->
+                            async {
+                                val bytes =
+                                    ImmichClient.getThumbnailBytes(
+                                        serverUrl = config.serverUrl,
+                                        apiKey = config.apiKey,
+                                        assetId = asset.id,
+                                    )
+                                val bitmap =
+                                    bytes?.let {
+                                        runCatching {
+                                            BitmapFactory.decodeByteArray(
+                                                it,
+                                                0,
+                                                it.size,
+                                                BitmapFactory.Options().apply {
+                                                    inPreferredConfig = Bitmap.Config.RGB_565
+                                                },
+                                            )?.asImageBitmap()
+                                        }.getOrNull()
+                                    }
+                                ImmichPreviewEntry(asset = asset, thumbnail = bitmap)
+                            }
+                        }.awaitAll()
                 }
             }
     }
