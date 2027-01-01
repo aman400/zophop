@@ -40,9 +40,9 @@ sealed interface DesktopUpdateCheckResult {
 
 object DesktopAppUpdater {
     private const val LATEST_RELEASE_API_URL =
-        "https://api.github.com/repos/aman400/zophop/releases/latest"
+        "https://api.github.com/repos/zophop/app/releases/latest"
     const val RELEASES_PAGE_URL =
-        "https://github.com/aman400/zophop/releases"
+        "https://github.com/zophop/app/releases"
     private const val HTTP_TIMEOUT_SECONDS = 25L
     private const val HTTP_FORBIDDEN = 403
     private const val HTTP_TOO_MANY_REQUESTS = 429

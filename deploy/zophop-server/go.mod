@@ -1,4 +1,4 @@
-module github.com/aman400/zophop/zophop-server
+module github.com/zophop/app/zophop-server
 
 go 1.23
 

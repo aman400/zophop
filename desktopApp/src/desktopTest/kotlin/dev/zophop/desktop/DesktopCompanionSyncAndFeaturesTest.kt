@@ -488,4 +488,156 @@ class DesktopCompanionSyncAndFeaturesTest {
                 appDir.deleteRecursively()
             }
         }
+
+    @Test
+    fun chunkedFullSnapshot_preservesPeersAndOnlyFinalizesOnLastChunk() =
+        runBlocking {
+            val appDir = java.io.File.createTempFile("zophop-desk-chunks-", "").also { it.delete(); it.mkdirs() }
+            val container = DesktopAppContainer(appDir)
+            try {
+                val peer =
+                    dev.zophop.plugin.p2p.CompanionPeerSummary(
+                        peerId = "peer-1",
+                        name = "Alice",
+                    )
+                val msg1 =
+                    dev.zophop.plugin.p2p.CompanionMessageSnapshot(
+                        id = "m-1",
+                        chatId = "p2p:peer-1",
+                        chatTitle = "Alice",
+                        sender = "Alice",
+                        body = "First",
+                        timestamp = 100L,
+                    )
+                val msg2 =
+                    dev.zophop.plugin.p2p.CompanionMessageSnapshot(
+                        id = "m-2",
+                        chatId = "p2p:peer-1",
+                        chatTitle = "Alice",
+                        sender = "Alice",
+                        body = "Second",
+                        timestamp = 200L,
+                    )
+                val chunk1 =
+                    dev.zophop.plugin.p2p.CompanionSyncBatch(
+                        requestId = "req-chunk",
+                        scope = dev.zophop.plugin.p2p.CompanionSyncScope.FULL_SNAPSHOT,
+                        epochId = "ep-c",
+                        latestSeq = 0L,
+                        hasMore = true,
+                        nextPageToken = "chunk:1/2",
+                        peers = listOf(peer),
+                        messages = listOf(msg1),
+                    )
+                val chunk2 =
+                    dev.zophop.plugin.p2p.CompanionSyncBatch(
+                        requestId = "req-chunk",
+                        scope = dev.zophop.plugin.p2p.CompanionSyncScope.FULL_SNAPSHOT,
+                        epochId = "ep-c",
+                        latestSeq = 99L,
+                        hasMore = false,
+                        nextPageToken = "chunk:2/2",
+                        peers = emptyList(),
+                        messages = listOf(msg2),
+                    )
+
+                container.companionClient.applySyncBatch(chunk1, viaRelay = true)
+                assertEquals(1, container.companionClient.syncedPeers.value.size)
+                assertFalse(container.companionClient.state.value.snapshotDone)
+                assertEquals(0L, container.companionClient.state.value.lastSyncedSeq)
+                assertEquals(CompanionConnectionStatus.SYNCING, container.companionClient.state.value.status)
+
+                container.companionClient.applySyncBatch(chunk2, viaRelay = true)
+                assertEquals(1, container.companionClient.syncedPeers.value.size)
+                assertTrue(container.companionClient.state.value.snapshotDone)
+                assertEquals(99L, container.companionClient.state.value.lastSyncedSeq)
+                assertEquals(CompanionConnectionStatus.CONNECTED_RELAY, container.companionClient.state.value.status)
+                assertNotNull(container.chatRepository.getMessageById("m-1"))
+                assertNotNull(container.chatRepository.getMessageById("m-2"))
+            } finally {
+                container.shutdownAndAwait()
+                appDir.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun chunkedFullSnapshot_accumulatesHasMoreOlderCountsAcrossChunksAndClearsOnReset() =
+        runBlocking {
+            val appDir = java.io.File.createTempFile("zophop-desk-counts-", "").also { it.delete(); it.mkdirs() }
+            val container = DesktopAppContainer(appDir)
+            try {
+                val threshold = dev.zophop.plugin.p2p.P2pConstants.COMPANION_INITIAL_MESSAGES_PER_CHAT
+                val firstCount = threshold / 2
+                val secondCount = threshold - firstCount
+                val peer =
+                    dev.zophop.plugin.p2p.CompanionPeerSummary(
+                        peerId = "peer-1",
+                        name = "Alice",
+                    )
+                val msgs1 =
+                    (1..firstCount).map { i ->
+                        dev.zophop.plugin.p2p.CompanionMessageSnapshot(
+                            id = "c1-$i",
+                            chatId = "p2p:peer-1",
+                            chatTitle = "Alice",
+                            sender = "Alice",
+                            body = "msg $i",
+                            timestamp = i.toLong(),
+                        )
+                    }
+                val msgs2 =
+                    (1..secondCount).map { i ->
+                        dev.zophop.plugin.p2p.CompanionMessageSnapshot(
+                            id = "c2-$i",
+                            chatId = "p2p:peer-1",
+                            chatTitle = "Alice",
+                            sender = "Alice",
+                            body = "msg ${firstCount + i}",
+                            timestamp = (firstCount + i).toLong(),
+                        )
+                    }
+                val chunk1 =
+                    dev.zophop.plugin.p2p.CompanionSyncBatch(
+                        requestId = "req-count",
+                        scope = dev.zophop.plugin.p2p.CompanionSyncScope.FULL_SNAPSHOT,
+                        epochId = "ep-1",
+                        latestSeq = 0L,
+                        hasMore = true,
+                        nextPageToken = "chunk:1/2",
+                        peers = listOf(peer),
+                        messages = msgs1,
+                    )
+                val chunk2 =
+                    dev.zophop.plugin.p2p.CompanionSyncBatch(
+                        requestId = "req-count",
+                        scope = dev.zophop.plugin.p2p.CompanionSyncScope.FULL_SNAPSHOT,
+                        epochId = "ep-1",
+                        latestSeq = 55L,
+                        hasMore = false,
+                        nextPageToken = "chunk:2/2",
+                        peers = emptyList(),
+                        messages = msgs2,
+                    )
+
+                container.companionClient.applySyncBatch(chunk1, viaRelay = true)
+                assertFalse(container.companionClient.hasMoreOlderByChat.value["p2p:peer-1"] == true)
+                assertEquals(firstCount, container.companionClient.pendingSnapshotCountsByChat["p2p:peer-1"])
+
+                container.companionClient.applySyncBatch(chunk2, viaRelay = true)
+                assertTrue(container.companionClient.hasMoreOlderByChat.value["p2p:peer-1"] == true)
+                assertTrue(container.companionClient.pendingSnapshotCountsByChat.isEmpty())
+                assertEquals("", container.companionClient.pendingSnapshotRequestId)
+
+                // Verify clearInMemoryState resets incomplete snapshot buffers
+                container.companionClient.applySyncBatch(chunk1.copy(requestId = "req-reset"), viaRelay = true)
+                assertTrue(container.companionClient.pendingSnapshotCountsByChat.isNotEmpty())
+                assertEquals("req-reset", container.companionClient.pendingSnapshotRequestId)
+                container.companionClient.clearInMemoryState()
+                assertTrue(container.companionClient.pendingSnapshotCountsByChat.isEmpty())
+                assertEquals("", container.companionClient.pendingSnapshotRequestId)
+            } finally {
+                container.shutdownAndAwait()
+                appDir.deleteRecursively()
+            }
+        }
 }
