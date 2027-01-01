@@ -70,6 +70,7 @@ import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.AnnotatedString
@@ -974,298 +975,307 @@ fun DesktopChatsPane(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
+                            Box(modifier = Modifier.fillMaxWidth()) {
                                 Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    modifier =
-                                        if (peer != null) {
-                                            Modifier
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .clickable { peerProfileToShow = peer }
-                                                .padding(end = 8.dp, top = 2.dp, bottom = 2.dp)
-                                        } else {
-                                            Modifier
-                                        },
                                 ) {
-                                    if (peer != null) {
-                                        PeerAvatar(name = peerName, sizeDp = 40, avatarUri = peer.avatarUri)
-                                    } else {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.secondaryContainer,
-                                            modifier = Modifier.size(40.dp),
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        modifier =
+                                            if (peer != null) {
+                                                Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable { peerProfileToShow = peer }
+                                                    .padding(end = 8.dp, top = 2.dp, bottom = 2.dp)
+                                            } else {
+                                                Modifier
+                                            },
+                                    ) {
+                                        if (peer != null) {
+                                            PeerAvatar(name = peerName, sizeDp = 40, avatarUri = peer.avatarUri)
+                                        } else {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                                modifier = Modifier.size(40.dp),
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.AccountTree,
+                                                        contentDescription = "Workflow Sink",
+                                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                        modifier = Modifier.size(20.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Column {
+                                            Text(peerName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                            val subtitleText =
+                                                when {
+                                                    peer != null && isPeerTyping -> "typing..."
+                                                    peer != null && isNearby -> "online • LAN"
+                                                    peer != null -> peer.primaryEndpoint.ifBlank { "end-to-end encrypted" }
+                                                    else -> {
+                                                        val sinkSource =
+                                                            activeSinkThread?.lastWorkflowName?.takeIf { it.isNotBlank() }
+                                                                ?: activeSinkThread?.lastSourceType?.takeIf { it.isNotBlank() }
+                                                                ?: "Message Sink"
+                                                        val count = activeSinkThread?.messageCount ?: rawMessages.size
+                                                        "$sinkSource • $count message${if (count == 1) "" else "s"}"
+                                                    }
+                                                }
+                                            Text(
+                                                subtitleText,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color =
+                                                    if (peer != null && (isPeerTyping || isNearby)) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        if (activeIncomingLiveForChat != null) {
+                                            Box(
+                                                modifier =
+                                                    Modifier
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .clickable { openLiveSessionMap(activeIncomingLiveForChat) }
+                                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                DesktopLiveLocationFreshnessIcon(
+                                                    updatedAtMs = activeIncomingLiveForChat.updatedAtMs,
+                                                    containerHeight = 26.dp,
+                                                    iconSize = 22.dp,
+                                                )
+                                            }
+                                        }
+                                        val sharedItemsCount =
+                                            remember(rawMessages) {
+                                                rawMessages.count { msg ->
+                                                    !msg.isDeleted &&
+                                                        (
+                                                            msg.messageType == ChatMessageType.PHOTO ||
+                                                                msg.messageType == ChatMessageType.VIDEO ||
+                                                                msg.messageType == ChatMessageType.FILE ||
+                                                                msg.messageType == ChatMessageType.AUDIO ||
+                                                                (
+                                                                    msg.body.contains('.') &&
+                                                                        DesktopContextualActionEngine.extractUrls(msg.body).isNotEmpty()
+                                                                )
+                                                        )
+                                                }
+                                            }
+                                        val activeUnreadCount = activeItem.unreadCount
+                                        if (peer != null) {
+                                            val canCallMedia =
+                                                companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CALL_CONTROL) &&
+                                                    companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CALL_MEDIA)
+                                            val callTint =
+                                                if (canCallMedia) {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                                                }
+                                            IconButton(
+                                                enabled = canCallMedia,
+                                                onClick = {
+                                                    container.callCoordinator.startOutgoingCall(
+                                                        peerId = peer.peerId,
+                                                        peerName = peerName.orEmpty(),
+                                                        chatId = chatId,
+                                                        mediaType = P2pCallMediaType.VIDEO,
+                                                    )
+                                                },
+                                                modifier = Modifier.size(36.dp),
+                                            ) {
                                                 Icon(
-                                                    imageVector = Icons.Default.AccountTree,
-                                                    contentDescription = "Workflow Sink",
-                                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                    Icons.Outlined.Videocam,
+                                                    contentDescription = if (canCallMedia) "Video Call" else "Video Call (disabled by phone)",
+                                                    tint = callTint,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            }
+                                            IconButton(
+                                                enabled = canCallMedia,
+                                                onClick = {
+                                                    container.callCoordinator.startOutgoingCall(
+                                                        peerId = peer.peerId,
+                                                        peerName = peerName.orEmpty(),
+                                                        chatId = chatId,
+                                                        mediaType = P2pCallMediaType.AUDIO,
+                                                    )
+                                                },
+                                                modifier = Modifier.size(36.dp),
+                                            ) {
+                                                Icon(
+                                                    Icons.Outlined.Call,
+                                                    contentDescription = if (canCallMedia) "Audio Call" else "Audio Call (disabled by phone)",
+                                                    tint = callTint,
                                                     modifier = Modifier.size(20.dp),
                                                 )
                                             }
                                         }
-                                    }
-                                    Column {
-                                        Text(peerName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                        val subtitleText =
-                                            when {
-                                                peer != null && isPeerTyping -> "typing..."
-                                                peer != null && isNearby -> "online • LAN"
-                                                peer != null -> peer.primaryEndpoint.ifBlank { "end-to-end encrypted" }
-                                                else -> {
-                                                    val sinkSource =
-                                                        activeSinkThread?.lastWorkflowName?.takeIf { it.isNotBlank() }
-                                                            ?: activeSinkThread?.lastSourceType?.takeIf { it.isNotBlank() }
-                                                            ?: "Message Sink"
-                                                    val count = activeSinkThread?.messageCount ?: rawMessages.size
-                                                    "$sinkSource • $count message${if (count == 1) "" else "s"}"
-                                                }
-                                            }
-                                        Text(
-                                            subtitleText,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color =
-                                                if (peer != null && (isPeerTyping || isNearby)) {
-                                                    MaterialTheme.colorScheme.primary
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
-                                        )
-                                    }
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    if (activeIncomingLiveForChat != null) {
-                                        Box(
-                                            modifier =
-                                                Modifier
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .clickable { openLiveSessionMap(activeIncomingLiveForChat) }
-                                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            DesktopLiveLocationFreshnessIcon(
-                                                updatedAtMs = activeIncomingLiveForChat.updatedAtMs,
-                                                containerHeight = 26.dp,
-                                                iconSize = 22.dp,
-                                            )
-                                        }
-                                    }
-                                    val sharedItemsCount =
-                                        remember(rawMessages) {
-                                            rawMessages.count { msg ->
-                                                !msg.isDeleted &&
-                                                    (
-                                                        msg.messageType == ChatMessageType.PHOTO ||
-                                                            msg.messageType == ChatMessageType.VIDEO ||
-                                                            msg.messageType == ChatMessageType.FILE ||
-                                                            msg.messageType == ChatMessageType.AUDIO ||
-                                                            (
-                                                                msg.body.contains('.') &&
-                                                                    DesktopContextualActionEngine.extractUrls(msg.body).isNotEmpty()
-                                                            )
-                                                    )
-                                            }
-                                        }
-                                    val activeUnreadCount = activeItem.unreadCount
-                                    if (peer != null) {
-                                        val canCallMedia =
-                                            companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CALL_CONTROL) &&
-                                                companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CALL_MEDIA)
-                                        val callTint =
-                                            if (canCallMedia) {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-                                            }
                                         IconButton(
-                                            enabled = canCallMedia,
-                                            onClick = {
-                                                container.callCoordinator.startOutgoingCall(
-                                                    peerId = peer.peerId,
-                                                    peerName = peerName.orEmpty(),
-                                                    chatId = chatId,
-                                                    mediaType = P2pCallMediaType.VIDEO,
-                                                )
-                                            },
-                                            modifier = Modifier.size(36.dp),
-                                        ) {
-                                            Icon(
-                                                Icons.Outlined.Videocam,
-                                                contentDescription = if (canCallMedia) "Video Call" else "Video Call (disabled by phone)",
-                                                tint = callTint,
-                                                modifier = Modifier.size(20.dp),
-                                            )
-                                        }
-                                        IconButton(
-                                            enabled = canCallMedia,
-                                            onClick = {
-                                                container.callCoordinator.startOutgoingCall(
-                                                    peerId = peer.peerId,
-                                                    peerName = peerName.orEmpty(),
-                                                    chatId = chatId,
-                                                    mediaType = P2pCallMediaType.AUDIO,
-                                                )
-                                            },
-                                            modifier = Modifier.size(36.dp),
-                                        ) {
-                                            Icon(
-                                                Icons.Outlined.Call,
-                                                contentDescription = if (canCallMedia) "Audio Call" else "Audio Call (disabled by phone)",
-                                                tint = callTint,
-                                                modifier = Modifier.size(20.dp),
-                                            )
-                                        }
-                                    }
-                                    IconButton(
-                                        onClick = { showStarredPanel = !showStarredPanel },
-                                        modifier =
-                                            Modifier
-                                                .size(36.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (showStarredPanel) {
-                                                        Color(0xFFEAB308).copy(alpha = 0.16f)
-                                                    } else {
-                                                        Color.Transparent
-                                                    },
-                                                ),
-                                    ) {
-                                        Icon(
-                                            if (showStarredPanel || starredMessages.isNotEmpty()) Icons.Default.Star else Icons.Outlined.StarOutline,
-                                            contentDescription = "Starred Messages",
-                                            tint =
-                                                if (showStarredPanel || starredMessages.isNotEmpty()) {
-                                                    Color(0xFFEAB308)
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            if (showMessageSearch) {
-                                                showMessageSearch = false
-                                                messageSearchQuery = ""
-                                                inChatMatchCursor = 0
-                                            } else {
-                                                showMessageSearch = true
-                                            }
-                                        },
-                                        modifier =
-                                            Modifier
-                                                .size(36.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (showMessageSearch) {
-                                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-                                                    } else {
-                                                        Color.Transparent
-                                                    },
-                                                ),
-                                    ) {
-                                        Icon(
-                                            Icons.Outlined.Search,
-                                            contentDescription = "Search Messages",
-                                            tint =
-                                                if (showMessageSearch) {
-                                                    MaterialTheme.colorScheme.primary
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    }
-                                    Box {
-                                        IconButton(
-                                            onClick = { showHeaderMenu = true },
+                                            onClick = { showStarredPanel = !showStarredPanel },
                                             modifier =
                                                 Modifier
                                                     .size(36.dp)
                                                     .clip(CircleShape)
                                                     .background(
-                                                        if (showHeaderMenu) {
-                                                            MaterialTheme.colorScheme.surfaceContainerHighest
+                                                        if (showStarredPanel) {
+                                                            Color(0xFFEAB308).copy(alpha = 0.16f)
                                                         } else {
                                                             Color.Transparent
                                                         },
                                                     ),
                                         ) {
                                             Icon(
-                                                Icons.Outlined.MoreVert,
-                                                contentDescription = "More options",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                if (showStarredPanel || starredMessages.isNotEmpty()) Icons.Default.Star else Icons.Outlined.StarOutline,
+                                                contentDescription = "Starred Messages",
+                                                tint =
+                                                    if (showStarredPanel || starredMessages.isNotEmpty()) {
+                                                        Color(0xFFEAB308)
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
                                                 modifier = Modifier.size(20.dp),
                                             )
                                         }
-                                        DesktopChatHeaderDropdownMenu(
-                                            expanded = showHeaderMenu,
-                                            isRefreshing = isRefreshingChat,
-                                            starredCount = starredMessages.size,
-                                            sharedItemsCount = sharedItemsCount,
-                                            actions =
-                                                ChatHeaderMenuActions(
-                                                    onOpenContactInfo = peer?.let { target -> { peerProfileToShow = target } },
-                                                    onRefresh = {
-                                                        if (!isRefreshingChat) {
-                                                            isRefreshingChat = true
-                                                            scope.launch {
-                                                                if (isCompanionMode) {
-                                                                    container.companionClient.requestInitialOrCatchUpSync()
-                                                                    container.companionClient.requestPeerProfiles()
-                                                                    statusMessage = "Synced with linked phone."
-                                                                } else {
-                                                                    val me = localIdentity
-                                                                    if (me != null) {
-                                                                        container.registerMdnsForIdentity(me, container.serverPort.value)
-                                                                    }
-                                                                    statusMessage = "Refreshed nearby devices."
-                                                                }
-                                                                isRefreshingChat = false
-                                                            }
-                                                        }
-                                                    },
-                                                    onToggleSearch = {
+                                        IconButton(
+                                            onClick = {
+                                                if (showMessageSearch) {
+                                                    showMessageSearch = false
+                                                    messageSearchQuery = ""
+                                                    inChatMatchCursor = 0
+                                                } else {
+                                                    showMessageSearch = true
+                                                }
+                                            },
+                                            modifier =
+                                                Modifier
+                                                    .size(36.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
                                                         if (showMessageSearch) {
-                                                            showMessageSearch = false
-                                                            messageSearchQuery = ""
-                                                            inChatMatchCursor = 0
+                                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
                                                         } else {
-                                                            showMessageSearch = true
-                                                        }
+                                                            Color.Transparent
+                                                        },
+                                                    ),
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Search,
+                                                contentDescription = "Search Messages",
+                                                tint =
+                                                    if (showMessageSearch) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
                                                     },
-                                                    onToggleStarred = { showStarredPanel = !showStarredPanel },
-                                                    onMarkAsRead =
-                                                        if (activeUnreadCount > 0) {
-                                                            { scope.launch { container.markChatAsReadWithSync(chatId) } }
-                                                        } else {
-                                                            null
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
+                                        Box {
+                                            IconButton(
+                                                onClick = { showHeaderMenu = true },
+                                                modifier =
+                                                    Modifier
+                                                        .size(36.dp)
+                                                        .clip(CircleShape)
+                                                        .background(
+                                                            if (showHeaderMenu) {
+                                                                MaterialTheme.colorScheme.surfaceContainerHighest
+                                                            } else {
+                                                                Color.Transparent
+                                                            },
+                                                        ),
+                                            ) {
+                                                Icon(
+                                                    Icons.Outlined.MoreVert,
+                                                    contentDescription = "More options",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            }
+                                            DesktopChatHeaderDropdownMenu(
+                                                expanded = showHeaderMenu,
+                                                isRefreshing = isRefreshingChat,
+                                                starredCount = starredMessages.size,
+                                                sharedItemsCount = sharedItemsCount,
+                                                actions =
+                                                    ChatHeaderMenuActions(
+                                                        onOpenContactInfo = peer?.let { target -> { peerProfileToShow = target } },
+                                                        onRefresh = {
+                                                            if (!isRefreshingChat) {
+                                                                isRefreshingChat = true
+                                                                scope.launch {
+                                                                    if (isCompanionMode) {
+                                                                        container.companionClient.requestInitialOrCatchUpSync()
+                                                                        container.companionClient.requestPeerProfiles()
+                                                                        statusMessage = "Synced with linked phone."
+                                                                    } else {
+                                                                        val me = localIdentity
+                                                                        if (me != null) {
+                                                                            container.registerMdnsForIdentity(me, container.serverPort.value)
+                                                                        }
+                                                                        statusMessage = "Refreshed nearby devices."
+                                                                    }
+                                                                    isRefreshingChat = false
+                                                                }
+                                                            }
                                                         },
-                                                    onOpenSharedMedia = { showSharedMediaDialog = true },
-                                                    onOpenLiveLocation =
-                                                        if (companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.LOCATION_VIEW)) {
-                                                            activeIncomingLiveForChat?.let { live -> { openLiveSessionMap(live) } }
-                                                        } else {
-                                                            null
+                                                        onToggleSearch = {
+                                                            if (showMessageSearch) {
+                                                                showMessageSearch = false
+                                                                messageSearchQuery = ""
+                                                                inChatMatchCursor = 0
+                                                            } else {
+                                                                showMessageSearch = true
+                                                            }
                                                         },
-                                                    onOpenSettings = onOpenSettings,
-                                                    onClearHistory = { pendingDeleteChatId = chatId to peerName },
-                                                ),
-                                            onDismiss = { showHeaderMenu = false },
-                                        )
+                                                        onToggleStarred = { showStarredPanel = !showStarredPanel },
+                                                        onMarkAsRead =
+                                                            if (activeUnreadCount > 0) {
+                                                                { scope.launch { container.markChatAsReadWithSync(chatId) } }
+                                                            } else {
+                                                                null
+                                                            },
+                                                        onOpenSharedMedia = { showSharedMediaDialog = true },
+                                                        onOpenLiveLocation =
+                                                            if (companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.LOCATION_VIEW)) {
+                                                                activeIncomingLiveForChat?.let { live -> { openLiveSessionMap(live) } }
+                                                            } else {
+                                                                null
+                                                            },
+                                                        onOpenSettings = onOpenSettings,
+                                                        onClearHistory = { pendingDeleteChatId = chatId to peerName },
+                                                    ),
+                                                onDismiss = { showHeaderMenu = false },
+                                            )
+                                        }
                                     }
                                 }
-                            }
-                            if (isRefreshingChat) {
-                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
+                                if (isRefreshingChat) {
+                                    LinearProgressIndicator(
+                                        modifier =
+                                            Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .fillMaxWidth()
+                                                .height(2.dp)
+                                                .graphicsLayer { clip = true },
+                                    )
+                                }
                             }
                             if (showStarredPanel) {
                                 Surface(

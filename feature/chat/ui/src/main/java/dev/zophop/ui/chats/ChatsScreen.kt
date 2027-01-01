@@ -846,6 +846,18 @@ private fun ChatsThreadListContent(
                 peerPolicy != null &&
                     peerPolicy.isActiveNow() &&
                     peerPolicy.status != LiveLocationPolicyStatus.ACTIVE
+            val onRowClick = remember(thread.chatId, thread.lastTimestamp, onOpenChat) { { onOpenChat(thread) } }
+            val onRowLongClick = remember(thread.chatId, onLongClickThread) { { onLongClickThread(thread) } }
+            val onRowAvatarClick =
+                remember(linkedDevice, onOpenPeerProfile) {
+                    linkedDevice?.let { device -> onOpenPeerProfile?.let { cb -> { cb(device) } } }
+                }
+            val onRowViewLocation =
+                remember(incomingLiveSession, linkedDevice, onViewIncomingLiveLocation) {
+                    incomingLiveSession?.let { session ->
+                        onViewIncomingLiveLocation?.let { cb -> { cb(session, linkedDevice) } }
+                    }
+                }
             WhatsAppThreadListItem(
                 thread = thread,
                 linkedDevice = linkedDevice,
@@ -855,13 +867,10 @@ private fun ChatsThreadListContent(
                 highlightQuery = "",
                 context = context,
                 use24Hour = use24Hour,
-                onClick = { onOpenChat(thread) },
-                onLongClick = { onLongClickThread(thread) },
-                onAvatarClick = linkedDevice?.let { device -> onOpenPeerProfile?.let { cb -> { cb(device) } } },
-                onViewIncomingLocation =
-                    incomingLiveSession?.let { session ->
-                        onViewIncomingLiveLocation?.let { cb -> { cb(session, linkedDevice) } }
-                    },
+                onClick = onRowClick,
+                onLongClick = onRowLongClick,
+                onAvatarClick = onRowAvatarClick,
+                onViewIncomingLocation = onRowViewLocation,
                 incomingLiveLocationUpdatedAtMs = incomingLiveSession?.updatedAtMs ?: 0L,
                 modifier = Modifier.animateItem(),
             )
@@ -1446,27 +1455,12 @@ private fun WhatsAppThreadRow(
             ""
         }
 
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val pressScale by
-        animateFloatAsState(
-            targetValue = if (isPressed) 0.985f else 1f,
-            animationSpec = spring(stiffness = Spring.StiffnessMedium),
-            label = "ThreadRowPressScale",
-        )
-
     Row(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .graphicsLayer {
-                    scaleX = pressScale
-                    scaleY = pressScale
-                }
-                .background(MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.88f else 0.94f))
+                .background(MaterialTheme.colorScheme.surface)
                 .combinedClickable(
-                    interactionSource = interactionSource,
-                    indication = androidx.compose.material3.ripple(),
                     onClick = onClick,
                     onLongClick = onLongClick,
                 ).padding(horizontal = 16.dp, vertical = 12.dp),
@@ -1507,17 +1501,12 @@ private fun WhatsAppThreadRow(
                 }
             }
             if (linkedDevice != null) {
-                val dotColor by
-                    animateColorAsState(
-                        targetValue =
-                            if (linkedDevice.isOnline) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
-                            },
-                        animationSpec = tween(250),
-                        label = "ThreadOnlineDotColor",
-                    )
+                val dotColor =
+                    if (linkedDevice.isOnline) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                    }
                 Box(
                     modifier =
                         Modifier
@@ -1530,19 +1519,13 @@ private fun WhatsAppThreadRow(
                             .background(dotColor),
                 )
             }
-            androidx.compose.animation.AnimatedVisibility(
-                visible = isLiveLocationActive || isLiveLocationWarning,
-                enter = scaleIn(spring(dampingRatio = 0.65f)) + fadeIn(),
-                exit = scaleOut() + fadeOut(),
-                modifier =
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .testTag("thread_avatar_location_badge"),
-            ) {
+            if (isLiveLocationActive || isLiveLocationWarning) {
                 Box(
                     modifier =
                         Modifier
                             .size(16.dp)
+                            .align(Alignment.TopEnd)
+                            .testTag("thread_avatar_location_badge")
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.surface)
                             .padding(1.5.dp)
@@ -1580,21 +1563,36 @@ private fun WhatsAppThreadRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
-                    text =
-                        buildHighlightedText(
-                            text = displayTitle,
-                            query = highlightQuery,
-                            highlightColor = highlightAccent,
-                            highlightBackground = highlightAccent.copy(alpha = 0.18f),
-                        ),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = if (thread.unreadCount > 0) FontWeight.Bold else FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
+                if (highlightQuery.isBlank()) {
+                    Text(
+                        text = displayTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = if (thread.unreadCount > 0) FontWeight.Bold else FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    val highlightedTitle =
+                        remember(displayTitle, highlightQuery, highlightAccent) {
+                            buildHighlightedText(
+                                text = displayTitle,
+                                query = highlightQuery,
+                                highlightColor = highlightAccent,
+                                highlightBackground = highlightAccent.copy(alpha = 0.18f),
+                            )
+                        }
+                    Text(
+                        text = highlightedTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = if (thread.unreadCount > 0) FontWeight.Bold else FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = timeLabel,
@@ -1657,26 +1655,47 @@ private fun WhatsAppThreadRow(
                                 else -> dev.zophop.data.ChatMarkdownParser.stripToPlainPreview(thread.lastBody)
                             }
                         }
-                    Text(
-                        text =
-                            buildHighlightedText(
-                                text = previewPrefix + formattedPreviewBody,
-                                query = highlightQuery,
-                                highlightColor = highlightAccent,
-                                highlightBackground = highlightAccent.copy(alpha = 0.18f),
-                            ),
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontStyle = if (thread.lastIsDeleted) FontStyle.Italic else FontStyle.Normal,
-                        color =
-                            if (thread.unreadCount > 0 && !thread.lastIsDeleted) {
-                                MaterialTheme.colorScheme.onSurface
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
+                    val fullPreviewText = previewPrefix + formattedPreviewBody
+                    if (highlightQuery.isBlank()) {
+                        Text(
+                            text = fullPreviewText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontStyle = if (thread.lastIsDeleted) FontStyle.Italic else FontStyle.Normal,
+                            color =
+                                if (thread.unreadCount > 0 && !thread.lastIsDeleted) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        val highlightedPreview =
+                            remember(fullPreviewText, highlightQuery, highlightAccent) {
+                                buildHighlightedText(
+                                    text = fullPreviewText,
+                                    query = highlightQuery,
+                                    highlightColor = highlightAccent,
+                                    highlightBackground = highlightAccent.copy(alpha = 0.18f),
+                                )
+                            }
+                        Text(
+                            text = highlightedPreview,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontStyle = if (thread.lastIsDeleted) FontStyle.Italic else FontStyle.Normal,
+                            color =
+                                if (thread.unreadCount > 0 && !thread.lastIsDeleted) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                     if (onViewIncomingLocation != null) {
                         LiveLocationFreshnessIcon(
                             updatedAtMs = incomingLiveLocationUpdatedAtMs,
@@ -1691,11 +1710,7 @@ private fun WhatsAppThreadRow(
                     }
                 }
             }
-            AnimatedVisibility(
-                visible = thread.unreadCount > 0,
-                enter = scaleIn(spring(dampingRatio = 0.65f)) + fadeIn(),
-                exit = scaleOut() + fadeOut(),
-            ) {
+            if (thread.unreadCount > 0) {
                 Box(
                     modifier =
                         Modifier
