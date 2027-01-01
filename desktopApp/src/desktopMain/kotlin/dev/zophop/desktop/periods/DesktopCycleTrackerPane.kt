@@ -213,6 +213,16 @@ fun DesktopCycleTrackerPane(
     }
 
     if (!settings.onboardingCompleted) {
+        if (!canLog) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    text = "Grant \"Log & Edit Cycles\" on your phone to set up Cycle Tracker.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            return
+        }
         DesktopCycleOnboardingView(
             today = today,
             onComplete = { pastPeriods, avgCycle, avgPeriod, mode ->

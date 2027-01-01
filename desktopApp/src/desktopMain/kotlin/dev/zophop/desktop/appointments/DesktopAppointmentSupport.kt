@@ -152,6 +152,7 @@ class DesktopAppointmentReminderScheduler(
 
 class DesktopAppointmentCardRenderer(
     private val repository: AppointmentRepository,
+    private val companionStateFlow: kotlinx.coroutines.flow.StateFlow<dev.zophop.desktop.DesktopCompanionState>? = null,
 ) : ChatMiniAppCardRenderer {
     override val appId: String = AppointmentsMiniAppPlugin.APP_ID
 
@@ -163,6 +164,9 @@ class DesktopAppointmentCardRenderer(
     ) {
         val scope = rememberCoroutineScope()
         val records by repository.records.collectAsState()
+        val companionState = companionStateFlow?.collectAsState()?.value
+        val canManage = companionState?.hasCapability(AppointmentsMiniAppPlugin.CAP_EVENTS_MANAGE) ?: true
+        val canShare = companionState?.hasCapability(AppointmentsMiniAppPlugin.CAP_EVENTS_SHARE) ?: true
         val cardPayload =
             remember(payloadJson) {
                 runCatching { AppJson.decodeFromString<AppointmentCardPayload>(payloadJson) }.getOrNull()
@@ -402,9 +406,10 @@ class DesktopAppointmentCardRenderer(
                         )
                     }
                 }
-                if (effectiveStatus == AppointmentStatus.UPCOMING && liveRecord != null) {
+                val showRsvpRow = message.direction == ChatDirection.INCOMING && canShare
+                if (effectiveStatus == AppointmentStatus.UPCOMING && liveRecord != null && (showRsvpRow || canManage)) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-                    if (message.direction == ChatDirection.INCOMING) {
+                    if (showRsvpRow) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -443,23 +448,25 @@ class DesktopAppointmentCardRenderer(
                             }
                         }
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        DesktopActionButton(
-                            icon = Icons.Default.Check,
-                            label = "Done",
-                            tint = Color(0xFF16A34A),
-                            onClick = { scope.launch { repository.completeOccurrence(liveRecord.id) } },
-                        )
-                        DesktopActionButton(
-                            icon = Icons.Default.Close,
-                            label = "Cancel",
-                            tint = MaterialTheme.colorScheme.error,
-                            onClick = { scope.launch { repository.cancel(liveRecord.id, cancelSeries = true) } },
-                        )
+                    if (canManage) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            DesktopActionButton(
+                                icon = Icons.Default.Check,
+                                label = "Done",
+                                tint = Color(0xFF16A34A),
+                                onClick = { scope.launch { repository.completeOccurrence(liveRecord.id) } },
+                            )
+                            DesktopActionButton(
+                                icon = Icons.Default.Close,
+                                label = "Cancel",
+                                tint = MaterialTheme.colorScheme.error,
+                                onClick = { scope.launch { repository.cancel(liveRecord.id, cancelSeries = true) } },
+                            )
+                        }
                     }
                 }
             }

@@ -441,11 +441,29 @@ class DesktopAppContainer(
                     },
             )
 
+        notificationManager.openChatHandler = { chatId ->
+            if (chatId.isNotBlank()) {
+                _pendingOpenChatId.value = chatId
+            }
+        }
         notificationManager.replyHandler = { chatId, replyText ->
             val peerId = if (chatId.startsWith("p2p:")) chatId.removePrefix("p2p:").trim() else ""
             if (peerId.isNotBlank() && replyText.isNotBlank()) {
                 scope.launch {
-                    val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId)
+                    val peer =
+                        P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId)
+                            ?: companionClient.syncedPeers.value
+                                .firstOrNull { it.peerId.equals(peerId, ignoreCase = true) }
+                                ?.let { sp ->
+                                    P2pPeerConfig(
+                                        peerId = sp.peerId,
+                                        name = sp.name.ifBlank { sp.deviceName },
+                                        deviceName = sp.deviceName,
+                                        username = sp.username,
+                                        primaryEndpoint = sp.primaryEndpoint,
+                                        fallbackEndpoint = sp.fallbackEndpoint,
+                                    )
+                                }
                     if (peer != null) {
                         sendChatMessage(peer = peer, body = replyText)
                     }
@@ -459,11 +477,23 @@ class DesktopAppContainer(
                         scope.launch { markChatAsReadWithSync(chatId) }
                     }
                 DesktopNotificationManager.ACTION_ANSWER -> {
+                    notificationManager.stopIncomingCallAlert()
                     notificationManager.activateWindowHandler()
                     callCoordinator.acceptIncomingCall()
                 }
                 DesktopNotificationManager.ACTION_DECLINE -> {
-                    callCoordinator.rejectIncomingCall()
+                    notificationManager.stopIncomingCallAlert()
+                    val mirrored = companionClient.activeMirrorCall.value
+                    if (callCoordinator.sessionState.value.phase == dev.zophop.feature.calls.domain.CallPhase.INCOMING_RINGING) {
+                        callCoordinator.rejectIncomingCall()
+                    } else if (mirrored != null) {
+                        companionClient.clearMirrorCall(mirrored.callId)
+                        scope.launch {
+                            companionClient.sendCallEvent(
+                                mirrored.copy(eventType = CompanionCallEventType.DECLINED_ON_COMPANION),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -690,6 +720,13 @@ class DesktopAppContainer(
         }
     }
 
+    private val _pendingOpenChatId = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    val pendingOpenChatId: kotlinx.coroutines.flow.StateFlow<String?> = _pendingOpenChatId
+
+    fun consumePendingOpenChatId() {
+        _pendingOpenChatId.value = null
+    }
+
     lateinit var appointmentsRepository: dev.zophop.plugin.appointments.AppointmentRepository
         private set
 
@@ -826,7 +863,10 @@ class DesktopAppContainer(
             appointmentsEnabled,
         )
         dev.zophop.core.ui.miniapp.MiniAppUiRegistry.registerCardRenderer(
-            dev.zophop.desktop.appointments.DesktopAppointmentCardRenderer(appointmentRepo),
+            dev.zophop.desktop.appointments.DesktopAppointmentCardRenderer(
+                repository = appointmentRepo,
+                companionStateFlow = companionClient.state,
+            ),
         )
         scope.launch(Dispatchers.IO) {
             runCatching {

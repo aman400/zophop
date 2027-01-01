@@ -1,6 +1,8 @@
 package dev.zophop.desktop.appointments
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,11 +19,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
@@ -36,8 +38,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -54,10 +54,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.zophop.desktop.DesktopAppContainer
 import dev.zophop.plugin.appointments.AppointmentRecord
 import dev.zophop.plugin.appointments.AppointmentRecurrenceRule
@@ -381,144 +385,288 @@ private fun DesktopEventCard(
     onRsvp: (String) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
-    val fmt = remember { SimpleDateFormat("EEE, MMM d, yyyy · h:mm a", Locale.getDefault()) }
     val isUpcoming = record.status == AppointmentStatus.UPCOMING
+    val hasRecurrence =
+        record.recurrenceRule.isNotBlank() &&
+            !record.recurrenceRule.equals(AppointmentRecurrenceRule.NONE, ignoreCase = true)
+
+    val timeRange =
+        remember(record.startAtMs, record.endAtMs) {
+            val timeFmt = SimpleDateFormat("h:mm a", Locale.getDefault())
+            val startStr = timeFmt.format(Date(record.startAtMs))
+            if (record.endAtMs > record.startAtMs) "$startStr – ${timeFmt.format(Date(record.endAtMs))}" else startStr
+        }
+    val monthStr =
+        remember(record.startAtMs) {
+            SimpleDateFormat("MMM", Locale.getDefault()).format(Date(record.startAtMs)).uppercase(Locale.getDefault())
+        }
+    val dayStr =
+        remember(record.startAtMs) {
+            SimpleDateFormat("d", Locale.getDefault()).format(Date(record.startAtMs))
+        }
+    val weekdayStr =
+        remember(record.startAtMs) {
+            SimpleDateFormat("EEEE", Locale.getDefault()).format(Date(record.startAtMs))
+        }
+
+    val statusColor =
+        when (record.status) {
+            AppointmentStatus.COMPLETED -> Color(0xFF16A34A)
+            AppointmentStatus.CANCELLED -> cs.error
+            else -> cs.primary
+        }
+    val rsvpColor =
+        when (record.rsvpStatus) {
+            AppointmentRsvpStatus.ACCEPTED -> Color(0xFF16A34A)
+            AppointmentRsvpStatus.TENTATIVE -> Color(0xFFD97706)
+            AppointmentRsvpStatus.DECLINED -> cs.error
+            else -> cs.onSurfaceVariant
+        }
+
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = cs.surfaceContainerLow,
-        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.6f)),
+        shape = RoundedCornerShape(16.dp),
+        color = cs.surfaceContainerLowest,
+        tonalElevation = 1.dp,
+        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.55f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            // Calendar Badge + Title + Time + Recurrence (matching Android EventCalendarHeader)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(
-                    text = record.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (record.isShared) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = cs.secondaryContainer,
+                Column(
+                    modifier =
+                        Modifier
+                            .width(52.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(cs.surfaceContainerHigh),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .background(statusColor)
+                                .padding(vertical = 3.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "Shared",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = cs.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            text = monthStr,
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.6.sp,
                         )
+                    }
+                    Text(
+                        text = dayStr,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = cs.onSurface,
+                        modifier = Modifier.padding(vertical = 4.dp),
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = record.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        color = cs.onSurface,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Schedule,
+                            contentDescription = null,
+                            tint = cs.onSurfaceVariant,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = "$weekdayStr · $timeRange",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (hasRecurrence) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Repeat,
+                                contentDescription = null,
+                                tint = cs.primary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text =
+                                    record.recurrenceRule
+                                        .lowercase(Locale.getDefault())
+                                        .replaceFirstChar { it.uppercase() },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.primary,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
                     }
                 }
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(14.dp), tint = cs.onSurfaceVariant)
-                Text(
-                    text = fmt.format(Date(record.startAtMs)),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = cs.onSurfaceVariant,
-                )
-            }
-
-            if (record.recurrenceRule != AppointmentRecurrenceRule.NONE && record.recurrenceRule.isNotBlank()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(Icons.Default.Repeat, contentDescription = null, modifier = Modifier.size(14.dp), tint = cs.onSurfaceVariant)
-                    Text(
-                        text = "Repeats ${record.recurrenceRule.lowercase(Locale.getDefault())}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant,
-                    )
-                }
-            }
-
-            if (record.location.isNotBlank()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(Icons.Default.LocationOn, contentDescription = null, modifier = Modifier.size(14.dp), tint = cs.onSurfaceVariant)
-                    Text(
-                        text = record.location,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant,
-                    )
-                }
-            }
-
-            if (record.notes.isNotBlank()) {
-                Text(
-                    text = record.notes,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = cs.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            if (isUpcoming && record.isShared && canShare) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(
-                        AppointmentRsvpStatus.ACCEPTED to "Accept",
-                        AppointmentRsvpStatus.TENTATIVE to "Maybe",
-                        AppointmentRsvpStatus.DECLINED to "Decline",
-                    ).forEach { (status, label) ->
-                        FilterChip(
-                            selected = record.rsvpStatus == status,
-                            onClick = { onRsvp(status) },
-                            label = { Text(label) },
-                        )
+            // Location & Notes
+            if (record.location.isNotBlank() || record.notes.isNotBlank()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (record.location.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.LocationOn,
+                                contentDescription = null,
+                                tint = cs.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = record.location,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (record.notes.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Notes,
+                                contentDescription = null,
+                                tint = cs.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 2.dp).size(14.dp),
+                            )
+                            Text(
+                                text = record.notes,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
 
-            if (canManage) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (isUpcoming) {
-                        TextButton(onClick = onComplete) {
-                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Complete")
+            // Status & RSVP Pills
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                DesktopEventPill(
+                    label =
+                        record.status
+                            .lowercase(Locale.getDefault())
+                            .replaceFirstChar { it.uppercase() },
+                    tint = statusColor,
+                )
+                if (isUpcoming && record.isShared) {
+                    DesktopEventPill(
+                        label =
+                            record.rsvpStatus
+                                .lowercase(Locale.getDefault())
+                                .replaceFirstChar { it.uppercase() },
+                        tint = rsvpColor,
+                    )
+                }
+            }
+
+            // RSVP Selector + Actions
+            val showRsvpSelector = isUpcoming && record.isShared && canShare && !record.isCreator
+            if (showRsvpSelector || canManage) {
+                HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.45f))
+                if (showRsvpSelector) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(
+                            Triple(AppointmentRsvpStatus.ACCEPTED, "Accept", Color(0xFF16A34A)),
+                            Triple(AppointmentRsvpStatus.TENTATIVE, "Maybe", Color(0xFFD97706)),
+                            Triple(AppointmentRsvpStatus.DECLINED, "Decline", cs.error),
+                        ).forEach { (rsvp, label, tint) ->
+                            val selected = record.rsvpStatus == rsvp
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color =
+                                    if (selected) {
+                                        tint.copy(alpha = 0.16f)
+                                    } else {
+                                        cs.surfaceContainerHigh
+                                    },
+                                modifier =
+                                    Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { onRsvp(rsvp) },
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) tint else cs.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(vertical = 7.dp),
+                                )
+                            }
                         }
-                        TextButton(onClick = onEdit) {
-                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Edit")
-                        }
-                        TextButton(
-                            onClick = onCancel,
-                            colors = ButtonDefaults.textButtonColors(contentColor = cs.error),
-                        ) {
-                            Icon(Icons.Default.Cancel, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Cancel")
-                        }
-                    } else {
-                        TextButton(
-                            onClick = onDelete,
-                            colors = ButtonDefaults.textButtonColors(contentColor = cs.error),
-                        ) {
-                            Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Delete")
+                    }
+                }
+                if (canManage) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement =
+                            if (isUpcoming) Arrangement.SpaceBetween else Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (isUpcoming) {
+                            DesktopEventActionButton(
+                                icon = Icons.Default.Schedule,
+                                label = "Reschedule",
+                                tint = cs.primary,
+                                onClick = onEdit,
+                            )
+                            DesktopEventActionButton(
+                                icon = Icons.Default.Check,
+                                label = "Done",
+                                tint = Color(0xFF16A34A),
+                                onClick = onComplete,
+                            )
+                            DesktopEventActionButton(
+                                icon = Icons.Default.Close,
+                                label = "Cancel",
+                                tint = cs.error,
+                                onClick = onCancel,
+                            )
+                        } else {
+                            DesktopEventActionButton(
+                                icon = Icons.Default.Delete,
+                                label = "Delete",
+                                tint = cs.error,
+                                onClick = onDelete,
+                            )
                         }
                     }
                 }
@@ -528,125 +676,51 @@ private fun DesktopEventCard(
 }
 
 @Composable
-private fun DesktopEventEditorDialog(
-    title: String,
-    initialRecord: AppointmentRecord?,
-    onSave: (
-        title: String,
-        startMs: Long,
-        endMs: Long,
-        reminderMinutes: Int,
-        recurrence: String,
-        location: String,
-        notes: String,
-    ) -> Unit,
-    onDismiss: () -> Unit,
+private fun DesktopEventPill(
+    label: String,
+    tint: Color,
 ) {
-    val dateFormat = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
-    val defaultStartMs = initialRecord?.startAtMs ?: (System.currentTimeMillis() + 3600_000L)
-    var eventTitle by remember { mutableStateOf(initialRecord?.title.orEmpty()) }
-    var dateTimeText by remember { mutableStateOf(dateFormat.format(Date(defaultStartMs))) }
-    var reminderMinutesText by remember { mutableStateOf((initialRecord?.reminderOffsetMinutes ?: 15).toString()) }
-    var recurrence by remember { mutableStateOf(initialRecord?.recurrenceRule ?: AppointmentRecurrenceRule.NONE) }
-    var location by remember { mutableStateOf(initialRecord?.location.orEmpty()) }
-    var notes by remember { mutableStateOf(initialRecord?.notes.orEmpty()) }
-    var validationError by remember { mutableStateOf<String?>(null) }
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = tint.copy(alpha = 0.14f),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = tint,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+        )
+    }
+}
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = eventTitle,
-                    onValueChange = { eventTitle = it; validationError = null },
-                    label = { Text("Title") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = dateTimeText,
-                    onValueChange = { dateTimeText = it; validationError = null },
-                    label = { Text("Date & Time (yyyy-MM-dd HH:mm)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = reminderMinutesText,
-                    onValueChange = { reminderMinutesText = it.filter(Char::isDigit) },
-                    label = { Text("Remind minutes before") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(
-                        AppointmentRecurrenceRule.NONE to "Once",
-                        AppointmentRecurrenceRule.DAILY to "Daily",
-                        AppointmentRecurrenceRule.WEEKLY to "Weekly",
-                        AppointmentRecurrenceRule.MONTHLY to "Monthly",
-                    ).forEach { (rule, label) ->
-                        FilterChip(
-                            selected = recurrence == rule,
-                            onClick = { recurrence = rule },
-                            label = { Text(label) },
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = location,
-                    onValueChange = { location = it },
-                    label = { Text("Location (optional)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = notes,
-                    onValueChange = { notes = it },
-                    label = { Text("Notes (optional)") },
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (validationError != null) {
-                    Text(
-                        text = validationError.orEmpty(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val trimmedTitle = eventTitle.trim()
-                    val parsedStart = runCatching { dateFormat.parse(dateTimeText.trim())?.time }.getOrNull()
-                    if (trimmedTitle.isBlank()) {
-                        validationError = "Title is required"
-                        return@Button
-                    }
-                    if (parsedStart == null) {
-                        validationError = "Invalid date/time format (expected yyyy-MM-dd HH:mm)"
-                        return@Button
-                    }
-                    val reminderMin = reminderMinutesText.toIntOrNull() ?: 15
-                    onSave(
-                        trimmedTitle,
-                        parsedStart,
-                        parsedStart + 3600_000L,
-                        reminderMin,
-                        recurrence,
-                        location.trim(),
-                        notes.trim(),
-                    )
-                },
-            ) {
-                Text("Save")
-            }
-        },
-        dismissButton = {
-            OutlinedButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        },
-    )
+@Composable
+private fun DesktopEventActionButton(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier =
+            Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onClick)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(14.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = tint,
+        )
+    }
 }

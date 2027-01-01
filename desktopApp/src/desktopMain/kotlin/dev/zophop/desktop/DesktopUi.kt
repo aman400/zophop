@@ -146,7 +146,14 @@ fun DesktopApp(
     val inAppToast by container.notificationManager.inAppToast.collectAsState()
     val totalUnread by container.chatRepository.getUnreadCountFlow().collectAsState(0)
     val unreadNotifications by container.notificationHistoryStore.unreadCount.collectAsState()
+    val pendingOpenChatId by container.pendingOpenChatId.collectAsState()
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(pendingOpenChatId) {
+        if (!pendingOpenChatId.isNullOrBlank()) {
+            selectedTab = DesktopTab.CHATS
+        }
+    }
 
     LaunchedEffect(totalUnread) {
         container.notificationManager.updateUnreadBadge(totalUnread)
@@ -333,6 +340,8 @@ fun DesktopApp(
                             DesktopTab.CHATS ->
                                 DesktopChatsPane(
                                     container = container,
+                                    requestedChatId = pendingOpenChatId,
+                                    onConsumeRequestedChatId = { container.consumePendingOpenChatId() },
                                     onOpenPairDialog = {
                                         pairDialogInitialTab = 0
                                         replaceCompanionName = null

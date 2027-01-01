@@ -134,6 +134,8 @@ private const val DESKTOP_FILE_PROGRESS_INTERVAL_NS = 60_000_000L
 @Composable
 fun DesktopChatsPane(
     container: DesktopAppContainer,
+    requestedChatId: String? = null,
+    onConsumeRequestedChatId: () -> Unit = {},
     onOpenPairDialog: () -> Unit,
     onOpenSettings: () -> Unit = {},
 ) {
@@ -265,6 +267,14 @@ fun DesktopChatsPane(
         }
     }
 
+    LaunchedEffect(requestedChatId, allChatItems) {
+        val target = requestedChatId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        if (allChatItems.any { it.chatId == target }) {
+            selectedChatId = target
+            onConsumeRequestedChatId()
+        }
+    }
+
     val activeItem = allChatItems.firstOrNull { it.chatId == selectedChatId }
     val selectedPeer = (activeItem as? DesktopChatListItem.PeerItem)?.peer
     val activeSinkThread = (activeItem as? DesktopChatListItem.SinkItem)?.thread
@@ -291,6 +301,8 @@ fun DesktopChatsPane(
     var pendingMediaCaption by remember(activeChatId) { mutableStateOf("") }
     var pendingMediaHd by remember(activeChatId) { mutableStateOf(false) }
     var showImmichPicker by remember(activeChatId) { mutableStateOf(false) }
+    var showEventPicker by remember(activeChatId) { mutableStateOf(false) }
+    var showCyclePicker by remember(activeChatId) { mutableStateOf(false) }
     val immichConfigs = remember(credentials) { ImmichClient.resolveConfigs(credentials) }
     var isDragOverChatPane by remember(activeChatId) { mutableStateOf(false) }
     var processingDocument by remember(activeChatId) { mutableStateOf<DesktopPendingFileCopy?>(null) }
@@ -1897,6 +1909,92 @@ fun DesktopChatsPane(
                         )
                     }
 
+                    if (
+                        showEventPicker &&
+                        peer != null &&
+                        companionState.hasCapability(
+                            dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin.CAP_EVENTS_SHARE,
+                        )
+                    ) {
+                        val canCreateEvents =
+                            companionState.hasCapability(
+                                dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin.CAP_EVENTS_MANAGE,
+                            )
+                        val canViewEvents =
+                            companionState.hasCapability(
+                                dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin.CAP_EVENTS_VIEW,
+                            )
+                        if (canCreateEvents || canViewEvents) {
+                            dev.zophop.desktop.appointments.DesktopEventPickerDialog(
+                                repository = container.appointmentsRepository,
+                                chatId = activeChatId,
+                                chatTitle = peerName.orEmpty(),
+                                peerId = peer.peerId,
+                                canCreate = canCreateEvents,
+                                canViewExisting = canViewEvents,
+                                onPicked = { eventTitle, cardPayloadJson ->
+                                    showEventPicker = false
+                                    val currentReply = replyTarget
+                                    replyTarget = null
+                                    scope.launch {
+                                        val payload =
+                                            ChatRichPayload(
+                                                miniAppId = dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin.APP_ID,
+                                                miniAppCardType = dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin.CARD_TYPE_APPOINTMENT,
+                                                miniAppPayloadJson = cardPayloadJson,
+                                            )
+                                        val res =
+                                            container.sendChatMessage(
+                                                peer = peer,
+                                                body = eventTitle,
+                                                replyTo = currentReply,
+                                                messageType = ChatMessageType.MINI_APP_CARD,
+                                                payloadJson = ChatRichContentCodec.encodePayload(payload),
+                                            )
+                                        statusMessage = res.exceptionOrNull()?.message
+                                    }
+                                },
+                                onDismiss = { showEventPicker = false },
+                            )
+                        }
+                    }
+
+                    if (
+                        showCyclePicker &&
+                        peer != null &&
+                        companionState.hasCapability(
+                            dev.zophop.plugin.periods.PeriodsMiniAppPlugin.CAP_PERIODS_SHARE,
+                        )
+                    ) {
+                        dev.zophop.desktop.periods.DesktopCyclePickerDialog(
+                            repository = container.periodsRepository,
+                            chatId = activeChatId,
+                            onPicked = { cardPayloadJson ->
+                                showCyclePicker = false
+                                val currentReply = replyTarget
+                                replyTarget = null
+                                scope.launch {
+                                    val payload =
+                                        ChatRichPayload(
+                                            miniAppId = dev.zophop.plugin.periods.PeriodsMiniAppPlugin.APP_ID,
+                                            miniAppCardType = dev.zophop.plugin.periods.PeriodsMiniAppPlugin.CARD_TYPE_CYCLE_SHARE,
+                                            miniAppPayloadJson = cardPayloadJson,
+                                        )
+                                    val res =
+                                        container.sendChatMessage(
+                                            peer = peer,
+                                            body = "Cycle Update",
+                                            replyTo = currentReply,
+                                            messageType = ChatMessageType.MINI_APP_CARD,
+                                            payloadJson = ChatRichContentCodec.encodePayload(payload),
+                                        )
+                                    statusMessage = res.exceptionOrNull()?.message
+                                }
+                            },
+                            onDismiss = { showCyclePicker = false },
+                        )
+                    }
+
                     if (pendingMediaFiles.isNotEmpty() && peer != null) {
                         DesktopMediaSendDialog(
                             files = pendingMediaFiles,
@@ -2173,6 +2271,38 @@ fun DesktopChatsPane(
                                     )
                                 ) {
                                     ({ showImmichPicker = true })
+                                } else {
+                                    null
+                                },
+                            onPickEvent =
+                                if (dev.zophop.plugin.api.miniapp.MiniAppRegistry.isEnabled(
+                                        dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin.APP_ID,
+                                    ) &&
+                                    companionState.hasCapability(
+                                        dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin.CAP_EVENTS_SHARE,
+                                    ) &&
+                                    (
+                                        companionState.hasCapability(
+                                            dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin.CAP_EVENTS_MANAGE,
+                                        ) ||
+                                            companionState.hasCapability(
+                                                dev.zophop.plugin.appointments.AppointmentsMiniAppPlugin.CAP_EVENTS_VIEW,
+                                            )
+                                    )
+                                ) {
+                                    ({ showEventPicker = true })
+                                } else {
+                                    null
+                                },
+                            onPickCycle =
+                                if (dev.zophop.plugin.api.miniapp.MiniAppRegistry.isEnabled(
+                                        dev.zophop.plugin.periods.PeriodsMiniAppPlugin.APP_ID,
+                                    ) &&
+                                    companionState.hasCapability(
+                                        dev.zophop.plugin.periods.PeriodsMiniAppPlugin.CAP_PERIODS_SHARE,
+                                    )
+                                ) {
+                                    ({ showCyclePicker = true })
                                 } else {
                                     null
                                 },

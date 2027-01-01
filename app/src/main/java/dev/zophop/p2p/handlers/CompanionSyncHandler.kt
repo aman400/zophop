@@ -54,7 +54,13 @@ internal class CompanionSyncHandler(
             val activeDevices = companionRepository.getActiveDevices()
             for (device in activeDevices) {
                 val caps = parseCapabilities(device.capabilitiesJson)
-                if (CompanionCapability.CREDENTIALS_VIEW !in caps && CompanionCapability.SETTINGS_VIEW !in caps) {
+                val allowImmich =
+                    dev.zophop.plugin.immich.ImmichMiniAppPlugin.CAP_IMMICH_BROWSE in caps ||
+                        dev.zophop.plugin.immich.ImmichMiniAppPlugin.CAP_IMMICH_PUSH in caps
+                if (CompanionCapability.CREDENTIALS_VIEW !in caps &&
+                    CompanionCapability.SETTINGS_VIEW !in caps &&
+                    !allowImmich
+                ) {
                     continue
                 }
                 val configPayload = buildConfigSyncPayload(caps.toList())
