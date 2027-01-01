@@ -54,7 +54,13 @@ internal class CompanionSyncHandler(
             val activeDevices = companionRepository.getActiveDevices()
             for (device in activeDevices) {
                 val caps = parseCapabilities(device.capabilitiesJson)
-                if (CompanionCapability.CREDENTIALS_VIEW !in caps && CompanionCapability.SETTINGS_VIEW !in caps) {
+                val allowImmich =
+                    dev.zophop.plugin.immich.ImmichMiniAppPlugin.CAP_IMMICH_BROWSE in caps ||
+                        dev.zophop.plugin.immich.ImmichMiniAppPlugin.CAP_IMMICH_PUSH in caps
+                if (CompanionCapability.CREDENTIALS_VIEW !in caps &&
+                    CompanionCapability.SETTINGS_VIEW !in caps &&
+                    !allowImmich
+                ) {
                     continue
                 }
                 val configPayload = buildConfigSyncPayload(caps.toList())
@@ -384,40 +390,20 @@ internal class CompanionSyncHandler(
         val settings = settingsRepository.getSettings()
         val allowSettings = CompanionCapability.SETTINGS_VIEW in capabilities
         val allowCredentials = CompanionCapability.CREDENTIALS_VIEW in capabilities
+        val allowImmich =
+            allowCredentials ||
+                dev.zophop.plugin.immich.ImmichMiniAppPlugin.CAP_IMMICH_BROWSE in capabilities ||
+                dev.zophop.plugin.immich.ImmichMiniAppPlugin.CAP_IMMICH_PUSH in capabilities
 
         val relayCred = loadAllowedCredential(allowCredentials, settings.p2pRelayCredentialId)
         val turnCred = loadAllowedCredential(allowCredentials, settings.p2pCallTurnCredentialId)
-        val allCreds = if (allowCredentials) credentialRepository.getAllCredentials() else emptyList()
-        val blobCred =
-            selectPreferredCredential(
-                candidates =
-                    allCreds.filter { cred ->
-                        cred.type == CredentialType.BLOB_AUTH &&
-                            !cred.dataMap["serverUrl"].isNullOrBlank()
-                    },
-                preferredId = settings.p2pBlobCredentialId,
-            )
-        val immichCred =
-            selectPreferredCredential(
-                candidates =
-                    allCreds.filter { cred ->
-                        cred.type.equals(CredentialType.IMMICH_AUTH, ignoreCase = true) &&
-                            !cred.dataMap["serverUrl"].isNullOrBlank() &&
-                            (!cred.dataMap["apiKey"].isNullOrBlank() || !cred.dataMap["token"].isNullOrBlank())
-                    },
-                preferredId = settings.immichCredentialId,
-            )
+        val allCreds = if (allowCredentials || allowImmich) credentialRepository.getAllCredentials() else emptyList()
+        val blobCred = if (allowCredentials) resolveBlobCredential(allCreds, settings.p2pBlobCredentialId) else null
+        val immichCred = if (allowImmich) resolveImmichCredential(allCreds, settings.immichCredentialId) else null
 
         val urlKeys = listOf("relayUrl", "serverUrl", "url")
         val secretKeys = listOf("token", "password")
-        val resolvedStunUrls =
-            when {
-                allowCredentials ->
-                    firstNonBlank(turnCred?.dataMap, listOf("stunUrls"))
-                        ?: if (allowSettings) settings.p2pCallStunUrls else ""
-                allowSettings -> settings.p2pCallStunUrls
-                else -> ""
-            }
+        val resolvedStunUrls = resolveStunUrls(allowCredentials, allowSettings, turnCred, settings.p2pCallStunUrls)
 
         return CompanionConfigSyncPayload(
             primaryPeerId = identity.peerId,
@@ -444,6 +430,46 @@ internal class CompanionSyncHandler(
             epochId = epochId,
         )
     }
+
+    private fun resolveBlobCredential(
+        allCreds: List<dev.zophop.domain.model.Credential>,
+        preferredId: String,
+    ): dev.zophop.domain.model.Credential? =
+        selectPreferredCredential(
+            candidates =
+                allCreds.filter { cred ->
+                    cred.type == CredentialType.BLOB_AUTH && !cred.dataMap["serverUrl"].isNullOrBlank()
+                },
+            preferredId = preferredId,
+        )
+
+    private fun resolveImmichCredential(
+        allCreds: List<dev.zophop.domain.model.Credential>,
+        preferredId: String,
+    ): dev.zophop.domain.model.Credential? =
+        selectPreferredCredential(
+            candidates =
+                allCreds.filter { cred ->
+                    cred.type.equals(CredentialType.IMMICH_AUTH, ignoreCase = true) &&
+                        !cred.dataMap["serverUrl"].isNullOrBlank() &&
+                        (!cred.dataMap["apiKey"].isNullOrBlank() || !cred.dataMap["token"].isNullOrBlank())
+                },
+            preferredId = preferredId,
+        )
+
+    private fun resolveStunUrls(
+        allowCredentials: Boolean,
+        allowSettings: Boolean,
+        turnCred: dev.zophop.domain.model.Credential?,
+        fallbackUrls: String,
+    ): String =
+        when {
+            allowCredentials ->
+                firstNonBlank(turnCred?.dataMap, listOf("stunUrls"))
+                    ?: if (allowSettings) fallbackUrls else ""
+            allowSettings -> fallbackUrls
+            else -> ""
+        }
 
     private suspend fun pushAllProfilesToCompanion(desktopPeerId: String) {
         val localPayload = buildLocalProfilePayload(includeImages = true)
@@ -709,6 +735,7 @@ internal class CompanionSyncHandler(
 
         fun parseCapabilities(rawJson: String): Set<String> {
             if (rawJson.isBlank()) return emptySet()
+            CompanionCapability.ensureCoreRegistered()
             return runCatching {
                 AppJson.decodeFromString<List<String>>(rawJson).filter(CompanionCapability::isValid).toSet()
             }.getOrDefault(emptySet())

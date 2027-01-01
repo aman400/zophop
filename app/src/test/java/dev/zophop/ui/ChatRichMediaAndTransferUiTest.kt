@@ -60,6 +60,7 @@ import dev.zophop.ui.chats.ChatVoiceLockedComposerBar
 import dev.zophop.ui.chats.analyzeEmojiOnlyMessage
 import dev.zophop.ui.chats.deleteGraphemeBeforeSelection
 import dev.zophop.ui.chats.insertTextAtSelection
+import dev.zophop.ui.chats.resetChatComposerSessionsForTesting
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -67,6 +68,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -80,6 +82,11 @@ import java.util.Base64
 class ChatRichMediaAndTransferUiTest {
     @get:Rule
     val composeTestRule = createComposeRule()
+
+    @Before
+    fun resetComposerSessions() {
+        resetChatComposerSessionsForTesting()
+    }
 
     @Test
     fun emojiOnlyAnalysis_scalesByCountAndHandlesZwjKeycapsAndMixedText() {

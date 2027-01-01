@@ -158,4 +158,77 @@ internal actual object PlatformCrypto {
             null
         }
     }
+
+    @OptIn(DelicateCryptographyApi::class)
+    actual fun encryptAesGcmWithKey(
+        plainBytes: ByteArray,
+        keyBytes: ByteArray,
+        aad: ByteArray?,
+    ): ByteArray {
+        val key =
+            CryptographyProvider.Default
+                .get(AES.GCM)
+                .keyDecoder()
+                .decodeFromByteArrayBlocking(AES.Key.Format.RAW, keyBytes)
+        val iv = secureRandomBytes(GCM_IV_LENGTH)
+        return iv + key.cipher().encryptWithIvBlocking(iv, plainBytes, associatedData = aad)
+    }
+
+    @OptIn(DelicateCryptographyApi::class)
+    actual fun decryptAesGcmWithKey(
+        ivAndCiphertext: ByteArray,
+        keyBytes: ByteArray,
+        aad: ByteArray?,
+    ): ByteArray? {
+        if (keyBytes.size != AES_KEY_BYTES || ivAndCiphertext.size <= GCM_IV_LENGTH) return null
+        return try {
+            val key =
+                CryptographyProvider.Default
+                    .get(AES.GCM)
+                    .keyDecoder()
+                    .decodeFromByteArrayBlocking(AES.Key.Format.RAW, keyBytes)
+            val iv = ivAndCiphertext.copyOfRange(0, GCM_IV_LENGTH)
+            val ciphertext = ivAndCiphertext.copyOfRange(GCM_IV_LENGTH, ivAndCiphertext.size)
+            key.cipher().decryptWithIvBlocking(iv, ciphertext, associatedData = aad)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    actual fun hkdfSha256(
+        ikm: ByteArray,
+        info: ByteArray,
+        salt: ByteArray,
+        outputBytes: Int,
+    ): ByteArray {
+        require(outputBytes in 1..(255 * 32)) { "Invalid HKDF output length: $outputBytes" }
+        val effectiveSalt = if (salt.isEmpty()) ByteArray(32) else salt
+        val prk = hmacSha256Pure(effectiveSalt, ikm)
+        val out = ByteArray(outputBytes)
+        var t = ByteArray(0)
+        var offset = 0
+        var counter = 1
+        while (offset < outputBytes) {
+            t = hmacSha256Pure(prk, t + info + byteArrayOf(counter.toByte()))
+            val toCopy = minOf(t.size, outputBytes - offset)
+            t.copyInto(out, offset, 0, toCopy)
+            offset += toCopy
+            counter++
+        }
+        prk.fill(0)
+        return out
+    }
+
+    private fun hmacSha256Pure(
+        key: ByteArray,
+        data: ByteArray,
+    ): ByteArray {
+        val blockSize = 64
+        val normalizedKey = if (key.size > blockSize) sha256Bytes(key) else key
+        val padded = ByteArray(blockSize)
+        normalizedKey.copyInto(padded)
+        val ipad = ByteArray(blockSize) { i -> (padded[i].toInt() xor 0x36).toByte() }
+        val opad = ByteArray(blockSize) { i -> (padded[i].toInt() xor 0x5c).toByte() }
+        return sha256Bytes(opad + sha256Bytes(ipad + data))
+    }
 }

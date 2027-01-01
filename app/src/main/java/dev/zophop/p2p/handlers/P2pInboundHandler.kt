@@ -44,6 +44,11 @@ interface P2pInboundHost {
 
     suspend fun onEdit(inbound: P2pInboundMessage, edit: DecodedChatWire.Edit)
 
+    suspend fun onMiniAppEnvelope(
+        inbound: P2pInboundMessage,
+        envelope: DecodedChatWire.MiniAppEnvelope,
+    ) {}
+
     suspend fun onChatMessage(inbound: P2pInboundMessage, message: DecodedChatWire.Message): Int
 }
 
@@ -244,6 +249,10 @@ internal object ChatWireInboundHandler : P2pInboundHandler {
                     host.onEdit(inbound, decoded)
                     null
                 }
+                decoded is DecodedChatWire.MiniAppEnvelope -> {
+                    host.onMiniAppEnvelope(inbound, decoded)
+                    null
+                }
                 isControlTopic(inbound.topic) -> null
                 else -> decoded as? DecodedChatWire.Message
             } ?: return 0
@@ -253,5 +262,6 @@ internal object ChatWireInboundHandler : P2pInboundHandler {
     private fun isControlTopic(topic: String): Boolean =
         topic.equals(ChatRichLimits.REACTION_TOPIC, ignoreCase = true) ||
             topic.equals(ChatRichLimits.DELETE_TOPIC, ignoreCase = true) ||
-            topic.equals(ChatRichLimits.EDIT_TOPIC, ignoreCase = true)
+            topic.equals(ChatRichLimits.EDIT_TOPIC, ignoreCase = true) ||
+            topic.equals(ChatRichLimits.MINI_APP_ENVELOPE_TOPIC, ignoreCase = true)
 }

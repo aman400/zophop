@@ -74,6 +74,9 @@ object CloudBackupPrefs {
     const val KEY_INCLUDE_CREDENTIALS = "include_credentials"
     const val KEY_CREDENTIAL_SELECTION_CUSTOM = "credential_selection_custom"
     const val KEY_SELECTED_CREDENTIAL_IDS = "selected_credential_ids"
+    const val KEY_INCLUDE_MINI_APPS = "include_mini_apps"
+    const val KEY_MINI_APP_SELECTION_CUSTOM = "mini_app_selection_custom"
+    const val KEY_SELECTED_MINI_APP_IDS = "selected_mini_app_ids"
     const val KEY_AUTO_INCLUDE_DEPS = "auto_include_deps"
 }
 
@@ -169,13 +172,16 @@ class CloudBackupWorker
             val selectedWorkflowIds = readOptionalIdSet(prefs, CloudBackupPrefs.KEY_WORKFLOW_SELECTION_CUSTOM, CloudBackupPrefs.KEY_SELECTED_WORKFLOW_IDS)
             val selectedPreconditionIds = readOptionalIdSet(prefs, CloudBackupPrefs.KEY_PRECONDITION_SELECTION_CUSTOM, CloudBackupPrefs.KEY_SELECTED_PRECONDITION_IDS)
             val selectedCredentialIds = readOptionalIdSet(prefs, CloudBackupPrefs.KEY_CREDENTIAL_SELECTION_CUSTOM, CloudBackupPrefs.KEY_SELECTED_CREDENTIAL_IDS)
+            val selectedMiniAppIds = readOptionalIdSet(prefs, CloudBackupPrefs.KEY_MINI_APP_SELECTION_CUSTOM, CloudBackupPrefs.KEY_SELECTED_MINI_APP_IDS)
             return ExportOptions(
                 includeWorkflows = prefs.getBoolean(CloudBackupPrefs.KEY_INCLUDE_WORKFLOWS, true),
                 includeCredentials = prefs.getBoolean(CloudBackupPrefs.KEY_INCLUDE_CREDENTIALS, true),
                 includePreconditions = prefs.getBoolean(CloudBackupPrefs.KEY_INCLUDE_PRECONDITIONS, true),
+                includeMiniApps = prefs.getBoolean(CloudBackupPrefs.KEY_INCLUDE_MINI_APPS, true),
                 selectedWorkflowIds = selectedWorkflowIds,
                 selectedCredentialIds = selectedCredentialIds,
                 selectedPreconditionIds = selectedPreconditionIds,
+                selectedMiniAppIds = selectedMiniAppIds,
                 autoIncludeDependencies = prefs.getBoolean(CloudBackupPrefs.KEY_AUTO_INCLUDE_DEPS, true),
                 includeChats = prefs.getBoolean(CloudBackupPrefs.KEY_INCLUDE_CHATS, true),
                 includeMedia = prefs.getBoolean(CloudBackupPrefs.KEY_INCLUDE_MEDIA, false),

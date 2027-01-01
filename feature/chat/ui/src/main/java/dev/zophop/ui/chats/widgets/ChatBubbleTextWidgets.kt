@@ -35,8 +35,8 @@ internal fun rememberWidgetDetectedEntities(message: ChatMessageEntity): List<Ch
             if (message.isDeleted || message.body.isBlank()) {
                 emptyList()
             } else {
+                // O(1) cache lookup only during composition; never run regexes on the main thread while scrolling.
                 getCachedChatEntities(message.body)
-                    ?: if (message.body.length <= 2_000) detectChatEntities(message.body) else null
             }
         }
     val detectedEntities by

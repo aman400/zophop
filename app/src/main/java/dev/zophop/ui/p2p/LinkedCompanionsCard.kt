@@ -26,24 +26,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Chat
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.AccountTree
-import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LinkOff
-import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.PermMedia
 import androidx.compose.material.icons.filled.QrCode2
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -64,7 +54,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
@@ -80,7 +69,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -95,6 +83,8 @@ import dev.zophop.domain.model.AppJson
 import dev.zophop.p2p.CompanionHubManager
 import dev.zophop.p2p.P2pServiceManager
 import dev.zophop.p2p.PendingCompanionApproval
+import dev.zophop.plugin.api.miniapp.CompanionPermissionRegistry
+import dev.zophop.plugin.api.miniapp.CompanionPermissionSpec
 import dev.zophop.plugin.p2p.CompanionCapability
 import dev.zophop.plugin.p2p.P2pConstants
 import kotlinx.coroutines.Dispatchers
@@ -200,7 +190,8 @@ fun LinkedCompanionsCard(
     }
 
     val handleBatchCapabilities: (String, Set<String>) -> Unit = { peerId, targetCaps ->
-        dispatchCapsUpdate(peerId, targetCaps, ALL_CAPABILITY_KEYS)
+        CompanionCapability.ensureCoreRegistered()
+        dispatchCapsUpdate(peerId, targetCaps, CompanionPermissionRegistry.allKeys())
     }
 
     val activeCount = devices.count { !it.isRevoked }
@@ -286,7 +277,8 @@ fun LinkedCompanionsCard(
                 handleCapabilityToggle(targetDevice.desktopPeerId, capKey, baseCaps)
             },
             onAllowAll = {
-                handleBatchCapabilities(targetDevice.desktopPeerId, ALL_CAPABILITY_KEYS)
+                CompanionCapability.ensureCoreRegistered()
+                handleBatchCapabilities(targetDevice.desktopPeerId, CompanionPermissionRegistry.allKeys())
             },
             onResetDefaults = {
                 handleBatchCapabilities(targetDevice.desktopPeerId, CompanionCapability.DEFAULT_CAPABILITIES)
@@ -672,7 +664,7 @@ private fun CompanionDeviceRow(
                         if (device.isRevoked) {
                             "${device.platform.ifBlank { "DESKTOP" }} • $statusText"
                         } else {
-                            "${device.platform.ifBlank { "DESKTOP" }} • $statusText • ${caps.size}/${ALL_CAPABILITY_KEYS.size} permissions"
+                            "${device.platform.ifBlank { "DESKTOP" }} • $statusText • ${caps.size}/${CompanionPermissionRegistry.allKeys().size} permissions"
                         },
                     style = MaterialTheme.typography.labelSmall,
                     color = if (device.isRevoked) cs.error else cs.onSurfaceVariant,
@@ -790,7 +782,7 @@ private fun CompanionPermissionsSheet(
                             if (resolvedCaps == null) {
                                 "$statusPrefix • Loading permissions…"
                             } else {
-                                "$statusPrefix • ${resolvedCaps.size} of ${ALL_CAPABILITY_KEYS.size} enabled"
+                                "$statusPrefix • ${resolvedCaps.size} of ${CompanionPermissionRegistry.allKeys().size} enabled"
                             },
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant,
@@ -851,7 +843,16 @@ private fun CompanionPermissionsSheet(
                     }
                 } else {
                     val baseCaps = decodedCaps ?: CompanionCapability.DEFAULT_CAPABILITIES
-                    val allEnabled = resolvedCaps.size >= ALL_CAPABILITY_KEYS.size
+                    val permissionGroups =
+                        remember {
+                            CompanionCapability.ensureCoreRegistered()
+                            CompanionPermissionRegistry.getGroups()
+                        }
+                    val allKnownKeys =
+                        remember(permissionGroups) {
+                            permissionGroups.flatMap { g -> g.items.map { it.key } }.toSet()
+                        }
+                    val allEnabled = allKnownKeys.isNotEmpty() && resolvedCaps.containsAll(allKnownKeys)
                     Column(
                         modifier =
                             Modifier
@@ -881,7 +882,7 @@ private fun CompanionPermissionsSheet(
                             }
                         }
 
-                        CAPABILITY_GROUPS.forEach { group ->
+                        permissionGroups.forEach { group ->
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
                                     text = group.title,
@@ -924,7 +925,7 @@ private fun CompanionPermissionsSheet(
 
 @Composable
 private fun CapabilityRow(
-    spec: CapabilitySpec,
+    spec: CompanionPermissionSpec,
     enabled: Boolean,
     isSyncing: Boolean,
     onToggle: () -> Unit,
@@ -951,7 +952,7 @@ private fun CapabilityRow(
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
-                    imageVector = spec.icon,
+                    imageVector = companionPermissionIcon(spec.iconKey),
                     contentDescription = null,
                     tint = if (enabled) cs.primary else cs.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
@@ -999,100 +1000,4 @@ private fun CapabilityRow(
     }
 }
 
-@Immutable
-private data class CapabilitySpec(
-    val key: String,
-    val title: String,
-    val description: String,
-    val icon: ImageVector,
-)
-
-@Immutable
-private data class CapabilityGroup(
-    val title: String,
-    val items: List<CapabilitySpec>,
-)
-
-private val CAPABILITY_GROUPS =
-    listOf(
-        CapabilityGroup(
-            title = "Messaging & Workflows",
-            items =
-                listOf(
-                    CapabilitySpec(
-                        key = CompanionCapability.CHAT_READ,
-                        title = "Read Chats",
-                        description = "View synced conversations and messages",
-                        icon = Icons.AutoMirrored.Filled.Chat,
-                    ),
-                    CapabilitySpec(
-                        key = CompanionCapability.CHAT_SEND,
-                        title = "Send Messages",
-                        description = "Reply and send messages from desktop",
-                        icon = Icons.AutoMirrored.Filled.Send,
-                    ),
-                    CapabilitySpec(
-                        key = CompanionCapability.WORKFLOW_SINK_READ,
-                        title = "Workflow Sinks",
-                        description = "View workflow message sink threads",
-                        icon = Icons.Default.AccountTree,
-                    ),
-                    CapabilitySpec(
-                        key = CompanionCapability.MEDIA_SYNC,
-                        title = "Media Sync",
-                        description = "Sync photos, videos, and file attachments",
-                        icon = Icons.Default.PermMedia,
-                    ),
-                ),
-        ),
-        CapabilityGroup(
-            title = "Calls & Location",
-            items =
-                listOf(
-                    CapabilitySpec(
-                        key = CompanionCapability.CALL_CONTROL,
-                        title = "Call Control",
-                        description = "Answer, decline, and manage calls",
-                        icon = Icons.Default.Call,
-                    ),
-                    CapabilitySpec(
-                        key = CompanionCapability.CALL_MEDIA,
-                        title = "Audio/Video Calls",
-                        description = "Make and receive encrypted calls",
-                        icon = Icons.Default.Videocam,
-                    ),
-                    CapabilitySpec(
-                        key = CompanionCapability.CALL_HISTORY_READ,
-                        title = "Call History",
-                        description = "View recent incoming and outgoing calls",
-                        icon = Icons.Default.History,
-                    ),
-                    CapabilitySpec(
-                        key = CompanionCapability.LOCATION_VIEW,
-                        title = "Live Location",
-                        description = "View shared live location maps",
-                        icon = Icons.Default.LocationOn,
-                    ),
-                ),
-        ),
-        CapabilityGroup(
-            title = "Security & Settings",
-            items =
-                listOf(
-                    CapabilitySpec(
-                        key = CompanionCapability.CREDENTIALS_VIEW,
-                        title = "Credentials",
-                        description = "View and manage saved Vault credentials",
-                        icon = Icons.Default.Lock,
-                    ),
-                    CapabilitySpec(
-                        key = CompanionCapability.SETTINGS_VIEW,
-                        title = "Settings",
-                        description = "Access synced phone relay and backup settings",
-                        icon = Icons.Default.Settings,
-                    ),
-                ),
-        ),
-    )
-
-private val ALL_CAPABILITY_KEYS = CAPABILITY_GROUPS.flatMap { g -> g.items.map { it.key } }.toSet()
+// Capability groups and specs are now dynamically sourced from CompanionPermissionRegistry.

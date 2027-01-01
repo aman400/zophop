@@ -24,6 +24,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -50,6 +51,12 @@ private val ALBUM_TILE_SHAPE = RoundedCornerShape(8.dp)
 
 /** Provided by the chat timeline LazyColumn so nested uploading/pending items pause heavy infinite animations while scrolling. */
 val LocalChatListScrolling = compositionLocalOf { false }
+
+/**
+ * Static provider carrying a deferred scroll-state reader so parents wrapping a `LazyColumn`
+ * never recompose the entire list on scroll start/stop.
+ */
+val LocalChatListScrollingProvider = androidx.compose.runtime.staticCompositionLocalOf<() -> Boolean> { { false } }
 
 @Composable
 fun ChatPhotoAlbumBubbleContent(
@@ -220,7 +227,6 @@ private fun AlbumPhotoTile(
     overlayText: String = "",
 ) {
     val context = LocalContext.current
-    val isListScrolling = LocalChatListScrolling.current
     val hasThumb = payload.thumbnailBase64.isNotEmpty()
     val initialCached =
         remember(payload.mediaId) {
@@ -337,20 +343,8 @@ private fun AlbumPhotoTile(
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White,
                                 )
-                            } else if (isListScrolling) {
-                                Icon(
-                                    imageVector = Icons.Default.CloudUpload,
-                                    contentDescription = null,
-                                    tint = Color.White.copy(alpha = 0.88f),
-                                    modifier = Modifier.size(20.dp),
-                                )
                             } else {
-                                CircularProgressIndicator(
-                                    color = Color.White,
-                                    trackColor = Color.White.copy(alpha = 0.25f),
-                                    strokeWidth = 2.5.dp,
-                                    modifier = Modifier.size(24.dp),
-                                )
+                                ActiveIndeterminateTransferIcon()
                             }
                         }
                     }
@@ -377,5 +371,30 @@ private fun AlbumPhotoTile(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ActiveIndeterminateTransferIcon() {
+    val scrollingProvider = LocalChatListScrollingProvider.current
+    val staticScrolling = LocalChatListScrolling.current
+    val isListScrolling by
+        remember(scrollingProvider, staticScrolling) {
+            derivedStateOf { staticScrolling || scrollingProvider() }
+        }
+    if (isListScrolling) {
+        Icon(
+            imageVector = Icons.Default.CloudUpload,
+            contentDescription = null,
+            tint = Color.White.copy(alpha = 0.88f),
+            modifier = Modifier.size(20.dp),
+        )
+    } else {
+        CircularProgressIndicator(
+            color = Color.White,
+            trackColor = Color.White.copy(alpha = 0.25f),
+            strokeWidth = 2.5.dp,
+            modifier = Modifier.size(24.dp),
+        )
     }
 }

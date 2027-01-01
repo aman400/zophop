@@ -11,8 +11,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -51,7 +54,6 @@ import dev.zophop.ui.chats.ChatDetectedEntity
 import dev.zophop.ui.chats.ChatEntityActionDialog
 import dev.zophop.ui.chats.ChatFullEmojiPickerSheet
 import dev.zophop.ui.chats.ChatLocationSendSheet
-import dev.zophop.ui.chats.ChatMediaPreviewSendSheet
 import dev.zophop.ui.chats.ChatMessageInfoDialog
 import dev.zophop.ui.chats.ChatMultiPhotoSendSheet
 import dev.zophop.ui.chats.ChatPdfViewerDialog
@@ -61,7 +63,8 @@ import dev.zophop.ui.chats.ChatUnsupportedFileViewerDialog
 import dev.zophop.ui.chats.PreparedMediaAttachment
 import dev.zophop.ui.chats.shareChatText
 
-@Suppress("LongParameterList")
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Suppress("LongParameterList", "CyclomaticComplexMethod")
 @Composable
 internal fun ChatDetailRichOverlays(
     messages: List<ChatMessageEntity>,
@@ -72,7 +75,6 @@ internal fun ChatDetailRichOverlays(
     viewerPdfMessage: Pair<ChatMessageEntity, ChatRichPayload>?,
     viewerUnsupportedMessage: Pair<ChatMessageEntity, ChatRichPayload>?,
     showAttachmentPicker: Boolean,
-    pendingMediaPreview: Pair<String, PreparedMediaAttachment>?,
     pendingMultiPhotos: List<PreparedMediaAttachment>,
     preparingMultiPhotoCount: Int = 0,
     pendingMultiPhotoCaption: String = "",
@@ -96,9 +98,9 @@ internal fun ChatDetailRichOverlays(
     onPickContact: () -> Unit,
     onShareLocation: () -> Unit,
     onPickFromImmich: (() -> Unit)? = null,
+    chatId: String = "",
+    onSendMiniAppCard: ((appId: String, cardType: String, title: String, payloadJson: String) -> Unit)? = null,
     onDismissAttachmentPicker: () -> Unit,
-    onSendMedia: (String, String, PreparedMediaAttachment) -> Unit,
-    onDismissMediaPreview: () -> Unit,
     onRemoveMultiPhotoAt: (Int) -> Unit,
     onSendMultiPhotos: (String) -> Unit,
     onDismissMultiPhotos: () -> Unit,
@@ -186,6 +188,19 @@ internal fun ChatDetailRichOverlays(
         }
     }
 
+    var activeMiniAppAttachmentSource by
+        androidx.compose.runtime.remember {
+            androidx.compose.runtime.mutableStateOf<dev.zophop.core.ui.miniapp.ChatAttachmentSourcePlugin?>(null)
+        }
+    val miniAppAttachmentSources =
+        androidx.compose.runtime.remember(showAttachmentPicker, chatId) {
+            if (showAttachmentPicker && onSendMiniAppCard != null) {
+                dev.zophop.core.ui.miniapp.MiniAppUiRegistry.attachmentSourcesFor(chatId)
+            } else {
+                emptyList()
+            }
+        }
+
     if (showAttachmentPicker) {
         ChatAttachmentPickerSheet(
             onPickPhoto = { onPickPhoto(false) },
@@ -195,17 +210,46 @@ internal fun ChatDetailRichOverlays(
             onPickContact = onPickContact,
             onShareLocation = onShareLocation,
             onPickFromImmich = onPickFromImmich,
+            miniAppSources = miniAppAttachmentSources,
+            onSelectMiniAppSource = { source -> activeMiniAppAttachmentSource = source },
             onDismiss = onDismissAttachmentPicker,
         )
     }
 
-    pendingMediaPreview?.let { (msgType, attachment) ->
-        ChatMediaPreviewSendSheet(
-            messageType = msgType,
-            attachment = attachment,
-            onSend = { caption -> onSendMedia(msgType, caption, attachment) },
-            onDismiss = onDismissMediaPreview,
-        )
+    activeMiniAppAttachmentSource?.let { source ->
+        val miniAppSheetState =
+            androidx.compose.material3.rememberModalBottomSheetState(
+                skipPartiallyExpanded = true,
+                confirmValueChange = { it != androidx.compose.material3.SheetValue.Hidden },
+            )
+        androidx.compose.material3.ModalBottomSheet(
+            onDismissRequest = { activeMiniAppAttachmentSource = null },
+            sheetState = miniAppSheetState,
+            sheetGesturesEnabled = false,
+            dragHandle = null,
+            sheetMaxWidth = androidx.compose.ui.unit.Dp.Unspecified,
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        ) {
+            androidx.compose.foundation.layout.Box(
+                modifier =
+                    androidx.compose.ui.Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight(0.95f)
+                        .navigationBarsPadding()
+                        .imePadding(),
+            ) {
+                source.PickerContent(
+                    chatId = chatId,
+                    onResult = { result ->
+                        if (result is dev.zophop.core.ui.miniapp.ChatAttachmentPickResult.CustomCard) {
+                            onSendMiniAppCard?.invoke(result.appId, result.cardType, result.title, result.payloadJson)
+                        }
+                        activeMiniAppAttachmentSource = null
+                    },
+                    onDismiss = { activeMiniAppAttachmentSource = null },
+                )
+            }
+        }
     }
 
     if (pendingMultiPhotos.isNotEmpty() || preparingMultiPhotoCount > 0) {
@@ -245,7 +289,7 @@ internal fun ChatDetailRichOverlays(
     }
 }
 
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "CyclomaticComplexMethod")
 @Composable
 internal fun ChatDetailBackHandler(
     isBubbleMode: Boolean,
@@ -287,7 +331,7 @@ internal fun ChatDetailBackHandler(
     }
 }
 
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "CyclomaticComplexMethod")
 @Composable
 internal fun ChatDetailDialogs(
     context: Context,

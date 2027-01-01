@@ -5,7 +5,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatReactionEntity
+import dev.zophop.data.MiniAppStorageRepository
+import dev.zophop.desktop.appointments.DesktopMiniAppStorageAdapter
 import dev.zophop.domain.model.AppJson
+import dev.zophop.plugin.api.miniapp.MiniAppBackupPolicy
+import dev.zophop.plugin.api.miniapp.MiniAppConflictStrategy
+import dev.zophop.plugin.api.miniapp.MiniAppRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -15,6 +20,38 @@ import java.util.Base64
 import java.util.Locale
 import java.util.UUID
 
+internal suspend fun fetchDesktopCloudSnapshotManifest(
+    client: DesktopCloudBackupClient,
+    serverUrl: String,
+    sessionToken: String,
+    brk: ByteArray,
+    snap: DesktopSnapshotRecord,
+): DesktopCloudSnapshotManifest? {
+    val chatKey = DesktopCloudBackupCrypto.deriveSubkey(brk, DesktopCloudBackupCrypto.INFO_CHAT)
+    return try {
+        val target =
+            if (snap.manifestObjectKey.isNotBlank()) {
+                client.presignGet(serverUrl, sessionToken, listOf(snap.manifestObjectKey)).downloadUrls.firstOrNull()
+            } else {
+                null
+            } ?: return null
+        val raw = client.downloadBytes(serverUrl, sessionToken, target)
+        val plain = DesktopCloudBackupCrypto.decryptBytes(chatKey, raw).toString(Charsets.UTF_8)
+        AppJson.decodeFromString(DesktopCloudSnapshotManifest.serializer(), plain)
+    } finally {
+        chatKey.fill(0)
+    }
+}
+
+internal fun isSafeDesktopMiniAppObjectKey(objKey: String): Boolean {
+    val clean = objKey.trim()
+    return clean.startsWith("miniapps/") &&
+        clean.endsWith(".enc") &&
+        !clean.contains("..") &&
+        !clean.contains('\u0000') &&
+        clean.removePrefix("miniapps/").indexOf('/') < 0
+}
+
 internal suspend fun restoreDesktopCloudSnapshot(
     container: DesktopAppContainer,
     client: DesktopCloudBackupClient,
@@ -22,6 +59,7 @@ internal suspend fun restoreDesktopCloudSnapshot(
     sessionToken: String,
     brk: ByteArray,
     snap: DesktopSnapshotRecord,
+    selectedMiniAppIds: Set<String>? = null,
 ): String {
     val configKey = DesktopCloudBackupCrypto.deriveSubkey(brk, DesktopCloudBackupCrypto.INFO_CONFIG)
     val chatKey = DesktopCloudBackupCrypto.deriveSubkey(brk, DesktopCloudBackupCrypto.INFO_CHAT)
@@ -47,6 +85,9 @@ internal suspend fun restoreDesktopCloudSnapshot(
             var restoredMsgs = 0
             var restoredWfs = 0
             var restoredCreds = 0
+            var restoredMiniApps = 0
+            val miniAppWarnings = mutableListOf<String>()
+            val incomingMiniApps = linkedMapOf<String, DesktopMiniAppBackupPayload>()
             if (manifestV2.configObjectKey.isNotBlank()) {
                 val cfgTarget = client.presignGet(serverUrl, sessionToken, listOf(manifestV2.configObjectKey)).downloadUrls.firstOrNull()
                 if (cfgTarget != null) {
@@ -56,8 +97,74 @@ internal suspend fun restoreDesktopCloudSnapshot(
                     bundle.workflows.forEach { container.workflowRepository.saveWorkflow(it) }
                     bundle.credentials.forEach { container.credentialRepository.saveCredential(it) }
                     bundle.preconditions.forEach { container.preconditionRepository.savePrecondition(it) }
+                    incomingMiniApps.putAll(bundle.miniAppSections)
                     restoredWfs = bundle.workflows.size
                     restoredCreds = bundle.credentials.size
+                }
+            }
+            if (manifestV2.miniAppObjectKeys.isNotEmpty()) {
+                val targetEntries =
+                    (if (selectedMiniAppIds != null) {
+                        manifestV2.miniAppObjectKeys.filterKeys { it in selectedMiniAppIds }
+                    } else {
+                        manifestV2.miniAppObjectKeys
+                    }).filterValues { objKey ->
+                        val ok = isSafeDesktopMiniAppObjectKey(objKey)
+                        if (!ok) {
+                            miniAppWarnings += "Skipped invalid mini-app object key in snapshot manifest"
+                        }
+                        ok
+                    }
+                val targets =
+                    if (targetEntries.isNotEmpty()) {
+                        client.presignGet(serverUrl, sessionToken, targetEntries.values.toList())
+                            .downloadUrls
+                            .associateBy { it.key }
+                    } else {
+                        emptyMap()
+                    }
+                targetEntries.forEach { (appId, objKey) ->
+                    val target = targets[objKey] ?: return@forEach
+                    val raw = client.downloadBytes(serverUrl, sessionToken, target)
+                    val plain = DesktopCloudBackupCrypto.decryptBytes(configKey, raw).toString(Charsets.UTF_8)
+                    val payload =
+                        runCatching { AppJson.decodeFromString(DesktopMiniAppBackupPayload.serializer(), plain) }.getOrNull()
+                            ?: return@forEach
+                    incomingMiniApps[appId] = payload
+                }
+            }
+            val filteredIncomingMiniApps =
+                if (selectedMiniAppIds != null) {
+                    incomingMiniApps.filterKeys { it in selectedMiniAppIds }
+                } else {
+                    incomingMiniApps
+                }
+            if (filteredIncomingMiniApps.isNotEmpty()) {
+                val storageRepo = MiniAppStorageRepository(container.database.miniAppStorageDao())
+                filteredIncomingMiniApps.forEach { (appId, payload) ->
+                    val interceptor = MiniAppRegistry.getBackupInterceptor(appId)
+                    if (interceptor == null) {
+                        miniAppWarnings += "Skipped ${payload.displayName.ifBlank { appId }} (app not installed)"
+                        return@forEach
+                    }
+                    runCatching {
+                        val storage = DesktopMiniAppStorageAdapter(appId = appId, repository = storageRepo)
+                        val res =
+                            interceptor.importSection(
+                                storage = storage,
+                                payloadJson = payload.payloadJson,
+                                schemaVersion = payload.schemaVersion,
+                                strategy = MiniAppConflictStrategy.SKIP_EXISTING,
+                            )
+                        interceptor.onAfterRestore()
+                        miniAppWarnings += res.warnings
+                        restoredMiniApps++
+                        if (!MiniAppRegistry.isEnabled(appId)) {
+                            miniAppWarnings += "Restored ${interceptor.displayName} (currently disabled)"
+                        }
+                    }.onFailure { err ->
+                        miniAppWarnings += "Failed to restore ${interceptor.displayName}: ${err.message}"
+                    }
                 }
             }
             val msgKeys =
@@ -97,7 +204,13 @@ internal suspend fun restoreDesktopCloudSnapshot(
                     container.chatRepository.upsertReactionsIfNewer(reacts)
                 }
             }
-            return "Restored $restoredMsgs messages, $restoredWfs workflows & $restoredCreds credentials"
+            val baseMsg =
+                buildString {
+                    append("Restored $restoredMsgs messages, $restoredWfs workflows & $restoredCreds credentials")
+                    if (restoredMiniApps > 0) append(", $restoredMiniApps mini app(s)")
+                    if (miniAppWarnings.isNotEmpty()) append(" (${miniAppWarnings.joinToString("; ")})")
+                }
+            return baseMsg
         }
 
         // Legacy Desktop v1 fallback
@@ -203,16 +316,44 @@ internal suspend fun performDesktopCloudBackup(
                     }
                 }.getOrNull()
             }
+        // 1b. Modular per-app mini-app backup objects (encrypted with configKey, content-addressed)
+        val storageRepo = MiniAppStorageRepository(container.database.miniAppStorageDao())
+        val miniAppPayloads = linkedMapOf<String, ByteArray>()
+        val miniAppObjectKeys = linkedMapOf<String, String>()
+        MiniAppRegistry.getAllBackupInterceptors().forEach { interceptor ->
+            if (interceptor.policy != MiniAppBackupPolicy.INCLUDED_BY_DEFAULT) return@forEach
+            if (!MiniAppRegistry.isEnabled(interceptor.appId)) return@forEach
+            runCatching {
+                val storage = DesktopMiniAppStorageAdapter(appId = interceptor.appId, repository = storageRepo)
+                val exported = interceptor.exportSection(storage) ?: return@forEach
+                if (exported.payloadJson.isBlank()) return@forEach
+                val payload =
+                    DesktopMiniAppBackupPayload(
+                        schemaVersion = exported.schemaVersion,
+                        payloadJson = exported.payloadJson,
+                        itemCount = exported.itemCount.coerceAtLeast(0),
+                        displayName = interceptor.displayName,
+                    )
+                val plainBytes = AppJson.encodeToString(DesktopMiniAppBackupPayload.serializer(), payload).toByteArray(Charsets.UTF_8)
+                val blind = DesktopCloudBackupCrypto.computeBlindMediaKey(mediaIndexKey, DesktopCloudBackupCrypto.sha256Hex(plainBytes))
+                val objKey = "miniapps/$blind.enc"
+                miniAppObjectKeys[interceptor.appId] = objKey
+                miniAppPayloads[objKey] = plainBytes
+            }
+        }
+
         val isEmptyFirstBackup =
             previousManifest == null &&
                 msgs.isEmpty() &&
                 reacts.isEmpty() &&
                 wfs.isEmpty() &&
                 creds.isEmpty() &&
-                pcs.isEmpty()
+                pcs.isEmpty() &&
+                miniAppObjectKeys.isEmpty()
         val isUnchanged =
             previousManifest != null &&
                 previousManifest.configObjectKey == configObjKey &&
+                previousManifest.miniAppObjectKeys == miniAppObjectKeys &&
                 previousManifest.lastMessageTimestamp == latestMsgTs &&
                 previousManifest.lastMessageId == latestMsgId &&
                 previousManifest.lastModifiedAtMs == lastModifiedMs &&
@@ -226,6 +367,12 @@ internal suspend fun performDesktopCloudBackup(
         val encConfig = DesktopCloudBackupCrypto.encryptBytes(configKey, cfgJson.toByteArray(Charsets.UTF_8))
         stagedBlobs[configObjKey] = encConfig
         commitObjects += DesktopCommitObjectInput(configObjKey, "config", encConfig.size.toLong())
+
+        miniAppPayloads.forEach { (objKey, plainBytes) ->
+            val encMini = DesktopCloudBackupCrypto.encryptBytes(configKey, plainBytes)
+            stagedBlobs[objKey] = encMini
+            commitObjects += DesktopCommitObjectInput(objKey, "miniapp", encMini.size.toLong())
+        }
 
         // 2. Chat messages JSONL.gz (Android-compatible v2 chunk, encrypted with chatKey)
         val msgChunkKeys = mutableListOf<String>()
@@ -285,6 +432,10 @@ internal suspend fun performDesktopCloudBackup(
                 aadVersion = DESKTOP_MAX_SUPPORTED_CLOUD_AAD_VERSION,
                 schemaVersion = DESKTOP_MAX_SUPPORTED_CLOUD_SCHEMA_VERSION,
                 appVersion = DESKTOP_APP_VERSION,
+                includesMiniApps = miniAppObjectKeys.isNotEmpty(),
+                miniAppCount = miniAppObjectKeys.size,
+                miniAppIds = miniAppObjectKeys.keys.toList(),
+                miniAppObjectKeys = miniAppObjectKeys,
             )
         val encManifest =
             DesktopCloudBackupCrypto.encryptBytes(

@@ -4,7 +4,6 @@ import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -140,7 +139,7 @@ import dev.zophop.ui.chats.ChatLinkPreview
 import dev.zophop.ui.chats.ChatWindowPalette
 import dev.zophop.ui.chats.ConnectedChatDevice
 import dev.zophop.ui.chats.LocalAudioPlaybackStateFlow
-import dev.zophop.ui.chats.LocalChatListScrolling
+import dev.zophop.ui.chats.LocalChatListScrollingProvider
 import dev.zophop.ui.chats.TypingDotsIndicator
 import dev.zophop.ui.chats.isWorkflowMessage
 import kotlinx.coroutines.CoroutineScope
@@ -342,8 +341,23 @@ internal fun ChatDetailBody(
                     .weight(1f)
                     .fillMaxWidth(),
         ) {
-            val isListScrolling by remember(listState) { derivedStateOf { listState.isScrollInProgress } }
-            CompositionLocalProvider(LocalChatListScrolling provides isListScrolling) {
+            val isListScrollingState = remember(listState) { derivedStateOf { listState.isScrollInProgress } }
+            val isListScrollingReader = remember(isListScrollingState) { { isListScrollingState.value } }
+            val rowGroupingMeta =
+                remember(timelineItems) {
+                    timelineItems.mapIndexed { index, item ->
+                        val nextLead = timelineItems.getOrNull(index + 1)?.anchorMessage
+                        val leadMessage = item.leadMessage
+                        val showDateHeader =
+                            nextLead == null || !isSameCalendarDay(nextLead.timestamp, leadMessage.timestamp)
+                        val isFirstInGroup =
+                            showDateHeader ||
+                                nextLead.direction != leadMessage.direction ||
+                                !nextLead.sender.equals(leadMessage.sender, ignoreCase = true)
+                        showDateHeader to isFirstInGroup
+                    }
+                }
+            CompositionLocalProvider(LocalChatListScrollingProvider provides isListScrollingReader) {
                 LazyColumn(
                     state = listState,
                     reverseLayout = true,
@@ -379,14 +393,9 @@ internal fun ChatDetailBody(
                             }
                         },
                     ) { index, item ->
-                        val nextLead = timelineItems.getOrNull(index + 1)?.anchorMessage
+                        val (showDateHeader, isFirstInGroup) =
+                            rowGroupingMeta.getOrNull(index) ?: (false to false)
                         val leadMessage = item.leadMessage
-                        val showDateHeader =
-                            nextLead == null || !isSameCalendarDay(nextLead.timestamp, leadMessage.timestamp)
-                        val isFirstInGroup =
-                            showDateHeader ||
-                                nextLead.direction != leadMessage.direction ||
-                                !nextLead.sender.equals(leadMessage.sender, ignoreCase = true)
 
                         Column {
                             if (showDateHeader) {
@@ -445,7 +454,10 @@ internal fun ChatDetailBody(
                         }
                     }
                     if (isFetchingOlder && hasMoreHistory) {
-                        item(key = "older_messages_loader") {
+                        item(
+                            key = "older_messages_loader",
+                            contentType = "older_messages_loader",
+                        ) {
                             Box(
                                 modifier =
                                     Modifier
@@ -511,10 +523,9 @@ private fun ChatScrollStickyDateOverlay(
 
     LaunchedEffect(listState, chatId) {
         var armed = false
-        snapshotFlow {
-            listState.isScrollInProgress to listState.firstVisibleItemIndex
-        }.distinctUntilChanged()
-            .collectLatest { (scrolling, _) ->
+        snapshotFlow { listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collectLatest { scrolling ->
                 if (!armed) {
                     delay(STICKY_DATE_ARM_DELAY_MS.milliseconds)
                     armed = true
@@ -660,7 +671,11 @@ internal fun StarredMessagesSheet(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp),
                 ) {
-                    items(starredMessages, key = { it.id }) { msg ->
+                    items(
+                        items = starredMessages,
+                        key = { it.id },
+                        contentType = { "starred_message" },
+                    ) { msg ->
                         Surface(
                             onClick = {
                                 onDismiss()
@@ -1370,7 +1385,6 @@ internal fun PeerProfileSheet(
                         .fillMaxSize()
                         .padding(innerPadding)
                         .verticalScroll(rememberScrollState())
-                        .animateContentSize()
                         .padding(bottom = 32.dp),
             ) {
                 Box(

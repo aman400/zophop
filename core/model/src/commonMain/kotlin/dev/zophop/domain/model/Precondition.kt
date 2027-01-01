@@ -13,6 +13,7 @@ enum class PreconditionType {
     GPS_CHECK,
     BATTERY_CHECK,
     CHAINED_CHECK,
+    PLUGIN_CHECK,
 }
 
 object PreconditionFailurePolicy {
@@ -200,5 +201,30 @@ sealed class Precondition {
     ) : Precondition() {
         @Transient
         override val type: PreconditionType = PreconditionType.CHAINED_CHECK
+    }
+
+    /**
+     * Extensible precondition evaluated by a registered mini app via `PreconditionChain`.
+     * [configJson] is preserved verbatim even if the owning mini app is uninstalled or newer.
+     */
+    @Serializable
+    @SerialName("PLUGIN_CHECK")
+    data class PluginCheck(
+        override val id: String = "",
+        override val name: String = "",
+        override val isEnabled: Boolean = true,
+        override val icon: String = "",
+        val pluginId: String = "",
+        val checkTypeId: String = "",
+        val configJson: String = "{}",
+        val apiVersion: Int = 1,
+        override val onFailureAction: String = PreconditionFailurePolicy.FAIL_IMMEDIATELY,
+        override val maxRetries: Int = 3,
+        override val retryIntervalSeconds: Int = 30,
+        override val retryStrategy: String = RetryStrategy.FIXED,
+        override val queueTimeoutMinutes: Int = 10,
+    ) : Precondition() {
+        @Transient
+        override val type: PreconditionType = PreconditionType.PLUGIN_CHECK
     }
 }

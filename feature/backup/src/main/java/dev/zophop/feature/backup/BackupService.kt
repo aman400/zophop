@@ -20,6 +20,8 @@ interface BackupService {
 
     suspend fun getAvailablePreconditions(): List<PreconditionEntity> = emptyList()
 
+    suspend fun getAvailableMiniApps(): List<MiniAppBackupInfo> = emptyList()
+
     fun isBiometricLockEnabled(): Boolean = false
 
     suspend fun exportBackup(options: ExportOptions): String
@@ -42,6 +44,8 @@ interface BackupService {
         restoreWorkflows: Boolean = true,
         restorePreconditions: Boolean = true,
         restoreCredentials: Boolean = true,
+        restoreMiniApps: Boolean = true,
+        selectedMiniAppIds: Set<String>? = null,
     ): ImportResult = throw UnsupportedOperationException("Archive import not supported")
 
     suspend fun parseImport(jsonText: String): ParsedBackupData

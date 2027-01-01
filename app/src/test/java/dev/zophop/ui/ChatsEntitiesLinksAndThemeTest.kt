@@ -47,6 +47,7 @@ import dev.zophop.ui.chats.ChatsScreen
 import dev.zophop.ui.chats.ConnectedChatDevice
 import dev.zophop.ui.chats.chatDetailResolvedColorsForTest
 import dev.zophop.ui.chats.detectChatEntities
+import dev.zophop.ui.chats.getCachedChatEntities
 import dev.zophop.ui.chats.isPublicPreviewableUrl
 import dev.zophop.ui.chats.parseLinkPreviewHtml
 import kotlinx.coroutines.flow.first
@@ -210,6 +211,13 @@ class ChatsEntitiesLinksAndThemeTest : BaseChatsUiIntegrationTest() {
 
         val shadowApp = Shadows.shadowOf(application)
         val clipboard = application.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+
+        composeTestRule.waitUntil(5_000L) {
+            getCachedChatEntities("https://zophop.dev/status") != null &&
+                getCachedChatEntities("+1 555-234-5678") != null &&
+                getCachedChatEntities("help@zophop.dev") != null
+        }
+        composeTestRule.waitForIdle()
 
         // Clicking URL opens external browser/viewer
         composeTestRule.onNodeWithText("https://zophop.dev/status", useUnmergedTree = true).performTouchInput { click() }
@@ -788,40 +796,46 @@ class ChatsEntitiesLinksAndThemeTest : BaseChatsUiIntegrationTest() {
 
         val shadowApp = Shadows.shadowOf(application)
 
-        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("Drop pin: 12.971599, 77.594566"))
-        composeTestRule.waitUntil(10_000L) {
-            composeTestRule.onAllNodesWithTag("contextual_action_OPEN_MAPS").fetchSemanticsNodes().isNotEmpty()
+        fun awaitAndClickContextualAction(
+            messageText: String,
+            actionType: String,
+        ) {
+            val tag = "contextual_action_$actionType"
+            composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText(messageText))
+            composeTestRule.waitForIdle()
+            composeTestRule.waitUntil(10_000L) {
+                composeTestRule.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeTestRule.onNode(hasScrollAction()).performScrollToNode(
+                androidx.compose.ui.test.hasTestTag(tag),
+            )
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag(tag).performClick()
         }
-        composeTestRule.onNodeWithTag("contextual_action_OPEN_MAPS").performClick()
+
+        awaitAndClickContextualAction("Drop pin: 12.971599, 77.594566", "OPEN_MAPS")
         val mapsIntent = shadowApp.nextStartedActivity
         assertNotNull(mapsIntent)
         assertEquals(Intent.ACTION_VIEW, mapsIntent.action)
         assertTrue(mapsIntent.dataString.orEmpty().startsWith("geo:12.971599,77.594566"))
 
-        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("Name: Anita Sharma\nPhone: +91 98765 43210"))
-        composeTestRule.waitUntil(10_000L) {
-            composeTestRule.onAllNodesWithTag("contextual_action_SAVE_CONTACT").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeTestRule.onNodeWithTag("contextual_action_SAVE_CONTACT").performClick()
+        awaitAndClickContextualAction("Name: Anita Sharma\nPhone: +91 98765 43210", "SAVE_CONTACT")
         val contactIntent = shadowApp.nextStartedActivity
         assertNotNull(contactIntent)
         assertEquals(ContactsContract.Intents.Insert.ACTION, contactIntent.action)
         assertEquals("Anita Sharma", contactIntent.getStringExtra(ContactsContract.Intents.Insert.NAME))
         assertEquals("+91 98765 43210", contactIntent.getStringExtra(ContactsContract.Intents.Insert.PHONE))
 
-        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("Project meeting scheduled on 2026-12-20 at 14:30"))
-        composeTestRule.waitUntil(10_000L) {
-            composeTestRule.onAllNodesWithTag("contextual_action_ADD_CALENDAR_EVENT").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeTestRule.onNodeWithTag("contextual_action_ADD_CALENDAR_EVENT").performClick()
+        awaitAndClickContextualAction("Project meeting scheduled on 2026-12-20 at 14:30", "ADD_CALENDAR_EVENT")
         val calendarIntent = shadowApp.nextStartedActivity
         assertNotNull(calendarIntent)
         assertEquals(Intent.ACTION_INSERT, calendarIntent.action)
         assertEquals(CalendarContract.Events.CONTENT_URI, calendarIntent.data)
 
         composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("Docs: https://zophop.dev/guide"))
+        composeTestRule.waitForIdle()
         composeTestRule.waitUntil(10_000L) {
-            composeTestRule.onAllNodesWithTag("contextual_action_OPEN_LINK").fetchSemanticsNodes().isNotEmpty()
+            composeTestRule.onAllNodesWithTag("contextual_action_OPEN_LINK", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
         composeTestRule.onNodeWithTag("contextual_action_OPEN_LINK").performClick()
         val linkIntent = shadowApp.nextStartedActivity

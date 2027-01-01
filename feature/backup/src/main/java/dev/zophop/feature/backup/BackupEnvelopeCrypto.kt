@@ -21,12 +21,15 @@ import javax.crypto.spec.SecretKeySpec
 @Serializable
 data class BackupKeySlot(
     val slotId: String,
-    val slotType: String, // "recovery"
+    val slotType: String, // "recovery" or "hybrid_x25519_mlkem1024"
     val credentialIdBase64: String = "",
-    val saltBase64: String,
+    val saltBase64: String = "",
     val ivBase64: String,
     val wrappedBrkBase64: String,
     val iterations: Int = 0,
+    val kdf: String = "pbkdf2",
+    val x25519EphemeralPubBase64: String = "",
+    val mlKemCiphertextBase64: String = "",
 )
 
 @Serializable
@@ -49,6 +52,7 @@ data class BackupKeyEnvelope(
  */
 object BackupEnvelopeCrypto {
     const val SLOT_TYPE_RECOVERY = "recovery"
+    const val SLOT_TYPE_HYBRID_PQC = "hybrid_x25519_mlkem1024"
     const val INFO_CONFIG = "zophop-backup-config-v1"
     const val INFO_CHAT = "zophop-backup-chat-v1"
     const val INFO_MEDIA_INDEX = "zophop-backup-media-index-v1"
@@ -69,7 +73,8 @@ object BackupEnvelopeCrypto {
         ByteArray(KEY_BYTES).also { secureRandom.nextBytes(it) }
 
     fun generateRecoveryKeyString(): String {
-        val raw = ByteArray(16).also { secureRandom.nextBytes(it) }
+        // 32 random bytes (256-bit entropy) maintains ~128-bit post-quantum resistance under Grover's algorithm.
+        val raw = ByteArray(KEY_BYTES).also { secureRandom.nextBytes(it) }
         val hex = raw.joinToString("") { "%02X".format(Locale.ROOT, it) }
         return hex.chunked(4).joinToString("-")
     }
@@ -147,6 +152,61 @@ object BackupEnvelopeCrypto {
             aesGcmDecrypt(wrapped, kek, iv, slotAad(slot.slotId, slot.slotType))
         } catch (e: GeneralSecurityException) {
             throw SecurityException("Incorrect recovery key or passphrase", e)
+        } finally {
+            kek.fill(0)
+        }
+    }
+
+    /**
+     * Wraps the Backup Root Key (BRK) using hybrid **X25519 + ML-KEM-1024** encapsulation.
+     * Protects cloud/portable backups against post-quantum "Harvest Now, Decrypt Later" attacks.
+     */
+    fun wrapKeySlotWithHybridPqc(
+        brk: ByteArray,
+        recipientX25519Public: ByteArray,
+        recipientMlKemPublic: ByteArray,
+        slotId: String = "pqc-hybrid",
+    ): BackupKeySlot {
+        val encap = PostQuantumHybridCrypto.encapsulate(recipientX25519Public, recipientMlKemPublic)
+        return try {
+            val aad = slotAad(slotId, SLOT_TYPE_HYBRID_PQC)
+            val iv = ByteArray(IV_BYTES).also { secureRandom.nextBytes(it) }
+            val wrapped = aesGcmEncrypt(brk, encap.sharedKey, iv, aad)
+            BackupKeySlot(
+                slotId = slotId,
+                slotType = SLOT_TYPE_HYBRID_PQC,
+                ivBase64 = Base64.getEncoder().encodeToString(iv),
+                wrappedBrkBase64 = Base64.getEncoder().encodeToString(wrapped),
+                kdf = "hkdf-sha256",
+                x25519EphemeralPubBase64 = Base64.getEncoder().encodeToString(encap.x25519EphemeralPublic),
+                mlKemCiphertextBase64 = Base64.getEncoder().encodeToString(encap.mlKemCiphertext),
+            )
+        } finally {
+            encap.sharedKey.fill(0)
+        }
+    }
+
+    fun unwrapKeySlotWithHybridPqc(
+        slot: BackupKeySlot,
+        recipientX25519Private: ByteArray,
+        recipientMlKemPrivate: ByteArray,
+    ): ByteArray {
+        require(slot.slotType == SLOT_TYPE_HYBRID_PQC) { "Expected hybrid PQC slot" }
+        val x25519Eph = Base64.getDecoder().decode(slot.x25519EphemeralPubBase64)
+        val kemCt = Base64.getDecoder().decode(slot.mlKemCiphertextBase64)
+        val iv = Base64.getDecoder().decode(slot.ivBase64)
+        val wrapped = Base64.getDecoder().decode(slot.wrappedBrkBase64)
+        val kek =
+            PostQuantumHybridCrypto.decapsulate(
+                recipientX25519Private = recipientX25519Private,
+                recipientMlKemPrivate = recipientMlKemPrivate,
+                x25519EphemeralPublic = x25519Eph,
+                mlKemCiphertext = kemCt,
+            )
+        return try {
+            aesGcmDecrypt(wrapped, kek, iv, slotAad(slot.slotId, slot.slotType))
+        } catch (e: GeneralSecurityException) {
+            throw SecurityException("Hybrid PQC backup key unwrap failed", e)
         } finally {
             kek.fill(0)
         }

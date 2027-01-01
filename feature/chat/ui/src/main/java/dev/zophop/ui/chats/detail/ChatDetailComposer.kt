@@ -103,8 +103,13 @@ internal fun ChatDetailComposerHost(
 ) {
     val draftTextState =
         rememberSaveable(chatId, saver = TextFieldState.Saver) {
-            TextFieldState()
+            TextFieldState(initialText = dev.zophop.ui.chats.ChatComposerSessionStore.getDraftText(chatId))
         }
+    LaunchedEffect(chatId, draftTextState) {
+        androidx.compose.runtime.snapshotFlow { draftTextState.text.toString() }.collect { text ->
+            dev.zophop.ui.chats.ChatComposerSessionStore.setDraftText(chatId, text)
+        }
+    }
     val draftPort = remember(draftTextState) { TextFieldStateDraftPort(draftTextState) }
     val composerFocusRequester = remember(chatId) { FocusRequester() }
     val emojiPickerReuseHolder = remember { ChatEmojiPickerReuseHolder() }

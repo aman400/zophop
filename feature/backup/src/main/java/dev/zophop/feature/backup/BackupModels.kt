@@ -3,6 +3,7 @@ package dev.zophop.feature.backup
 import dev.zophop.data.PreconditionEntity
 import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.Workflow
+import dev.zophop.plugin.api.miniapp.MiniAppBackupPolicy
 import kotlinx.serialization.Serializable
 
 enum class ImportConflictStrategy {
@@ -109,6 +110,25 @@ data class BackupArchiveManifest(
     val verificationToken: String? = null,
     val appVersion: String = "",
     val minAppVersion: String = "",
+    val includesMiniApps: Boolean = false,
+    val miniAppCount: Int = 0,
+    val miniAppIds: List<String> = emptyList(),
+)
+
+data class MiniAppBackupInfo(
+    val appId: String,
+    val displayName: String,
+    val policy: MiniAppBackupPolicy,
+    val itemCount: Int = 0,
+    val isEnabled: Boolean = true,
+)
+
+@Serializable
+data class MiniAppBackupPayload(
+    val schemaVersion: Int = 1,
+    val payloadJson: String = "",
+    val itemCount: Int = 0,
+    val displayName: String = "",
 )
 
 @Serializable
@@ -123,6 +143,7 @@ data class BackupBundle(
     val preconditions: List<PreconditionEntity> = emptyList(),
     val appVersion: String = "",
     val minAppVersion: String = "",
+    val miniAppSections: Map<String, MiniAppBackupPayload> = emptyMap(),
 )
 
 data class ParsedBackupData(
@@ -136,8 +157,9 @@ data class ParsedBackupData(
     val warnings: List<String> = emptyList(),
     val unknownPreconditionTypes: Set<String> = emptySet(),
     val skippedPreconditionsCount: Int = 0,
+    val miniAppSections: Map<String, MiniAppBackupPayload> = emptyMap(),
 ) {
-    val totalCount: Int get() = workflows.size + credentials.size + preconditions.size
+    val totalCount: Int get() = workflows.size + credentials.size + preconditions.size + miniAppSections.size
     val isEmpty: Boolean get() = totalCount == 0
 }
 
@@ -145,16 +167,19 @@ data class ExportOptions(
     val includeWorkflows: Boolean = true,
     val includeCredentials: Boolean = true,
     val includePreconditions: Boolean = true,
+    val includeMiniApps: Boolean = true,
     val includeChats: Boolean = false,
     val includeMedia: Boolean = false,
     val mediaFilter: MediaBackupFilter = MediaBackupFilter(),
     val selectedWorkflowIds: Set<String>? = null,
     val selectedCredentialIds: Set<String>? = null,
     val selectedPreconditionIds: Set<String>? = null,
+    val selectedMiniAppIds: Set<String>? = null,
     val autoIncludeDependencies: Boolean = true,
     val encryptSecrets: Boolean = false,
     val password: String? = null,
     val includePrivateKeys: Boolean = false,
+    val allowOptInEncryptedUnencrypted: Boolean = false,
     val appVersion: String = "",
 )
 
@@ -165,6 +190,8 @@ data class ImportResult(
     val importedMessagesCount: Int = 0,
     val importedReactionsCount: Int = 0,
     val importedMediaCount: Int = 0,
+    val importedMiniAppSectionsCount: Int = 0,
+    val importedMiniAppItemsByAppId: Map<String, Int> = emptyMap(),
     val message: String = "",
     val warnings: List<String> = emptyList(),
     val skippedPreconditionsCount: Int = 0,
@@ -178,6 +205,8 @@ data class BackupCounts(
     val reactionsCount: Int = 0,
     val mediaCount: Int = 0,
     val estimatedMediaBytes: Long = 0L,
+    val miniApps: List<MiniAppBackupInfo> = emptyList(),
+    val miniAppItemsCount: Int = 0,
 ) {
-    val totalCount: Int get() = workflowsCount + credentialsCount + preconditionsCount + messagesCount
+    val totalCount: Int get() = workflowsCount + credentialsCount + preconditionsCount + messagesCount + miniAppItemsCount
 }

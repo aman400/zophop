@@ -1,6 +1,8 @@
 package dev.zophop.plugin.api
 
+import platform.Foundation.NSDate
 import platform.Foundation.NSLock
+import platform.Foundation.timeIntervalSince1970
 
 actual interface PlatformParcelable
 
@@ -90,3 +92,6 @@ internal actual fun urlEncodeUtf8(value: String): String {
         }
     }
 }
+
+internal actual fun miniAppCurrentEpochMillis(): Long =
+    (NSDate().timeIntervalSince1970 * 1000.0).toLong()

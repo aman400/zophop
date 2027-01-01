@@ -290,10 +290,35 @@ internal suspend fun DesktopAppContainer.handleInboundP2pMessage(msg: P2pInbound
             }
             0
         }
+        is DecodedChatWire.MiniAppEnvelope -> {
+            val interceptors =
+                dev.zophop.plugin.api.miniapp.MiniAppRegistry
+                    .getP2pEnvelopeInterceptors()
+                    .filter { it.appId == decoded.appId }
+            if (interceptors.isNotEmpty()) {
+                val request =
+                    dev.zophop.plugin.api.miniapp.P2pMiniAppEnvelope(
+                        appId = decoded.appId,
+                        peerId = msg.peerId,
+                        payloadJson = decoded.payloadJson,
+                        direction = "INBOUND",
+                    )
+                runCatching {
+                    dev.zophop.plugin.api.miniapp.RealInterceptorChain.execute(
+                        interceptors = interceptors,
+                        request = request,
+                        circuitBreaker = dev.zophop.plugin.api.miniapp.MiniAppRegistry.circuitBreaker,
+                        terminalHandler = { false },
+                    )
+                }
+            }
+            0
+        }
         is DecodedChatWire.Message -> {
             if (msg.topic.equals(ChatRichLimits.REACTION_TOPIC, ignoreCase = true) ||
                 msg.topic.equals(ChatRichLimits.DELETE_TOPIC, ignoreCase = true) ||
-                msg.topic.equals(ChatRichLimits.EDIT_TOPIC, ignoreCase = true)
+                msg.topic.equals(ChatRichLimits.EDIT_TOPIC, ignoreCase = true) ||
+                msg.topic.equals(ChatRichLimits.MINI_APP_ENVELOPE_TOPIC, ignoreCase = true)
             ) {
                 return 0
             }
@@ -1077,6 +1102,12 @@ suspend fun DesktopAppContainer.toggleStarWithSync(message: ChatMessageEntity) =
 suspend fun DesktopAppContainer.markChatAsReadWithSync(chatId: String) =
     withContext(Dispatchers.IO) {
         if (chatId.isBlank()) return@withContext
+        val unreadP2p = chatRepository.getUnreadIncomingP2pMessagesForChat(chatId)
+        val pendingForChat = chatRepository.getPendingReadReceiptMessages().filter { it.chatId == chatId }
+        val unreadIds = unreadP2p.map { it.id }
+        if (unreadIds.isNotEmpty()) {
+            chatRepository.markReadReceiptPending(unreadIds)
+        }
         chatRepository.markChatAsRead(chatId)
         if (companionClient.isCompanionMode()) {
             scope.launch {
@@ -1087,7 +1118,30 @@ suspend fun DesktopAppContainer.markChatAsReadWithSync(chatId: String) =
                     ),
                 )
             }
+            return@withContext
         }
+        val candidates =
+            (unreadP2p + pendingForChat)
+                .distinctBy { it.id }
+                .filter { ChatTransferState.isMediaTransferComplete(it) }
+        if (candidates.isEmpty()) return@withContext
+        val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+        candidates
+            .groupBy { it.targetPeerId }
+            .forEach { (peerId, messages) ->
+                val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId) ?: return@forEach
+                val ids = messages.map { it.id }
+                val res =
+                    p2pClient.sendReadReceipt(
+                        peer = peer,
+                        localIdentity = localIdentity,
+                        messageIds = ids,
+                        status = "READ",
+                    )
+                if (res.isSuccess) {
+                    chatRepository.markReadReceiptsSynced(ids)
+                }
+            }
     }
 
 suspend fun DesktopAppContainer.deleteMessageWithSync(

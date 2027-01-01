@@ -243,7 +243,15 @@ class MainActivity : FragmentActivity() {
         if (chatNotificationId != -1) {
             nm?.cancel(chatNotificationId)
         }
-        if (!workflowId.isNullOrBlank()) {
+        val miniAppId = intent?.getStringExtra(dev.zophop.receiver.PeriodReminderReceiver.EXTRA_OPEN_MINI_APP_ID)
+        if (!miniAppId.isNullOrBlank()) {
+            val openPeriodLog =
+                intent.getBooleanExtra(
+                    dev.zophop.receiver.PeriodReminderReceiver.EXTRA_OPEN_PERIOD_LOG,
+                    false,
+                )
+            viewModel.openMiniApp(miniAppId, openPeriodLog = openPeriodLog)
+        } else if (!workflowId.isNullOrBlank()) {
             nm?.cancel(workflowId.hashCode())
             val showActive = intent.getBooleanExtra("show_active_execution", false)
             if (showActive) {

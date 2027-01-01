@@ -59,6 +59,7 @@ object BackupCompatibility {
             "workflows",
             "credentials",
             "preconditions",
+            "miniAppSections",
         )
 
     private val KNOWN_ARCHIVE_MANIFEST_KEYS =
@@ -81,6 +82,9 @@ object BackupCompatibility {
             "verificationToken",
             "appVersion",
             "minAppVersion",
+            "includesMiniApps",
+            "miniAppCount",
+            "miniAppIds",
         )
 
     private val KNOWN_CLOUD_MANIFEST_KEYS =
@@ -110,6 +114,10 @@ object BackupCompatibility {
             "schemaVersion",
             "appVersion",
             "minAppVersion",
+            "includesMiniApps",
+            "miniAppCount",
+            "miniAppIds",
+            "miniAppObjectKeys",
         )
 
     private val KNOWN_ENVELOPE_KEYS =

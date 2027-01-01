@@ -96,7 +96,9 @@ class AllTabsSearchFilterSortUiTest {
             )
         }
 
-        composeTestRule.onNodeWithText("Preconditions").performClick()
+        composeTestRule.onNodeWithText("Workflows").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Preconditions (2)").performClick()
         composeTestRule.waitUntil(timeoutMillis = 3_000L) {
             runCatching {
                 composeTestRule.onNodeWithText("Zeta VPN Check").assertExists()

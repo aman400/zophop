@@ -6,8 +6,43 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
+enum class CryptoPurpose(
+    val domain: String,
+) {
+    DB_CREDENTIALS("db-credentials"),
+    DB_CHAT("db-chat"),
+    DB_WORKFLOWS("db-workflows"),
+    SETTINGS("settings"),
+    MEDIA("media"),
+    MINI_APP("miniapp"),
+}
+
+sealed interface DecryptResult {
+    data class Success(
+        val plainText: String,
+    ) : DecryptResult
+
+    data class LegacyPlaintext(
+        val value: String,
+    ) : DecryptResult
+
+    data object KeyUnavailable : DecryptResult
+
+    data class CorruptedOrTampered(
+        val reason: String,
+    ) : DecryptResult
+
+    fun valueOrEmpty(): String =
+        when (this) {
+            is Success -> plainText
+            is LegacyPlaintext -> value
+            is KeyUnavailable, is CorruptedOrTampered -> ""
+        }
+}
+
 object DatabaseEncryption {
     private const val PREFIX = "enc:v1:"
+    const val PREFIX_V2 = "enc:v2:"
     private const val GCM_IV_LENGTH = 12
 
     private val SENSITIVE_KEY_EXACT =
@@ -253,7 +288,84 @@ object DatabaseEncryption {
 
     fun generateTransferKey(): ByteArray = secureRandomBytes(32)
 
-    fun isEncrypted(value: String): Boolean = value.startsWith(PREFIX)
+    fun isEncrypted(value: String): Boolean = value.startsWith(PREFIX) || value.startsWith(PREFIX_V2)
+
+    fun isEncryptedV2(value: String): Boolean = value.startsWith(PREFIX_V2)
+
+    private fun buildV2Aad(
+        purpose: CryptoPurpose,
+        aadContext: String,
+    ): ByteArray = "zophop:v2:${purpose.domain}|$aadContext".encodeToByteArray()
+
+    /**
+     * Encrypts [plainText] using `enc:v2:` with domain-separated AAD (`purpose` + `aadContext`)
+     * to prevent cross-row / cross-column ciphertext swapping.
+     */
+    fun encryptV2(
+        plainText: String,
+        purpose: CryptoPurpose,
+        aadContext: String = "",
+    ): String {
+        if (plainText.isBlank() || isEncryptedV2(plainText)) return plainText
+        val aad = buildV2Aad(purpose, aadContext)
+        val combined = PlatformCrypto.encryptAesGcm(plainText.encodeToByteArray(), aad = aad)
+        return "$PREFIX_V2${purpose.domain}:${base64Encode(combined)}"
+    }
+
+    /**
+     * Fail-closed typed decryption supporting both `enc:v2:` (with AAD verification) and legacy `enc:v1:`.
+     */
+    fun decryptResult(
+        cipherText: String,
+        purpose: CryptoPurpose? = null,
+        aadContext: String = "",
+    ): DecryptResult {
+        if (cipherText.startsWith(PREFIX_V2)) {
+            val rest = cipherText.removePrefix(PREFIX_V2)
+            val sep = rest.indexOf(':')
+            if (sep <= 0 || sep == rest.lastIndex) {
+                return DecryptResult.CorruptedOrTampered("Malformed enc:v2 envelope")
+            }
+            val domain = rest.substring(0, sep)
+            val resolvedPurpose =
+                purpose ?: CryptoPurpose.entries.firstOrNull { it.domain == domain }
+                    ?: return DecryptResult.CorruptedOrTampered("Unknown enc:v2 purpose: $domain")
+            if (resolvedPurpose.domain != domain) {
+                return DecryptResult.CorruptedOrTampered("Purpose mismatch: expected ${resolvedPurpose.domain}, got $domain")
+            }
+            val combined =
+                try {
+                    base64Decode(rest.substring(sep + 1))
+                } catch (_: IllegalArgumentException) {
+                    return DecryptResult.CorruptedOrTampered("Malformed base64 in enc:v2 payload")
+                }
+            val aad = buildV2Aad(resolvedPurpose, aadContext)
+            val decrypted =
+                try {
+                    PlatformCrypto.decryptAesGcm(combined, aad = aad)
+                } catch (_: IllegalStateException) {
+                    return DecryptResult.KeyUnavailable
+                } ?: return DecryptResult.CorruptedOrTampered("AES-GCM authentication failed for enc:v2")
+            return DecryptResult.Success(decrypted.decodeToString())
+        }
+        if (cipherText.startsWith(PREFIX)) {
+            val raw = cipherText.removePrefix(PREFIX)
+            val combined =
+                try {
+                    base64Decode(raw)
+                } catch (_: IllegalArgumentException) {
+                    return DecryptResult.CorruptedOrTampered("Malformed base64 in enc:v1 payload")
+                }
+            val decrypted =
+                try {
+                    PlatformCrypto.decryptAesGcm(combined)
+                } catch (_: IllegalStateException) {
+                    return DecryptResult.KeyUnavailable
+                } ?: return DecryptResult.CorruptedOrTampered("AES-GCM authentication failed for enc:v1")
+            return DecryptResult.Success(decrypted.decodeToString())
+        }
+        return DecryptResult.LegacyPlaintext(cipherText)
+    }
 
     fun encrypt(plainText: String): String {
         if (plainText.isBlank() || isEncrypted(plainText)) return plainText
@@ -261,17 +373,8 @@ object DatabaseEncryption {
         return PREFIX + base64Encode(combined)
     }
 
-    fun decrypt(cipherText: String): String {
-        if (!isEncrypted(cipherText)) return cipherText
-        return try {
-            val raw = cipherText.removePrefix(PREFIX)
-            val combined = base64Decode(raw)
-            val decryptedBytes = PlatformCrypto.decryptAesGcm(combined) ?: return ""
-            decryptedBytes.decodeToString()
-        } catch (_: IllegalArgumentException) {
-            ""
-        }
-    }
+    fun decrypt(cipherText: String): String =
+        decryptResult(cipherText).valueOrEmpty()
 
     fun encryptNodeConfig(configJson: String): String =
         transformSensitiveKeys(configJson) { value ->

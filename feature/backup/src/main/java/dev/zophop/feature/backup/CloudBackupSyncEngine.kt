@@ -46,6 +46,10 @@ data class CloudSnapshotManifest(
     val schemaVersion: Int = 1,
     val appVersion: String = "",
     val minAppVersion: String = "",
+    val includesMiniApps: Boolean = false,
+    val miniAppCount: Int = 0,
+    val miniAppIds: List<String> = emptyList(),
+    val miniAppObjectKeys: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -111,6 +115,7 @@ class CloudBackupSyncEngine(
         val preconditions: Int = 0,
         val warnings: List<String> = emptyList(),
         val skippedPreconditionsCount: Int = 0,
+        val legacyMiniAppSections: Map<String, MiniAppBackupPayload> = emptyMap(),
     )
 
     suspend fun uploadSnapshot(
@@ -153,12 +158,28 @@ class CloudBackupSyncEngine(
 
         try {
             val previousManifest = fetchLatestManifest(serverUrl, sessionToken, session.chatKey, scratchDir)
-            val includesConfig = options.includeWorkflows || options.includeCredentials || options.includePreconditions
+            val includesConfig =
+                options.includeWorkflows ||
+                    options.includeCredentials ||
+                    options.includePreconditions
             val configResult =
                 if (includesConfig) {
-                    stageConfigObject(session, backupService, options, stagedFiles, commitObjects)
+                    // Mini apps are staged as separate content-addressed objects under miniapps/<blindKey>.enc
+                    stageConfigObject(
+                        session,
+                        backupService,
+                        options.copy(includeMiniApps = false),
+                        stagedFiles,
+                        commitObjects,
+                    )
                 } else {
                     StagedConfigResult("", 0, 0, 0)
+                }
+            val miniAppObjectKeys =
+                if (options.includeMiniApps) {
+                    stageMiniAppObjects(session, bridge, options, stagedFiles, commitObjects)
+                } else {
+                    emptyMap()
                 }
 
             val chatMessageChunkKeys = previousManifest?.chatMessageChunkKeys?.toMutableList() ?: mutableListOf()
@@ -197,6 +218,9 @@ class CloudBackupSyncEngine(
             val configUnchanged =
                 !includesConfig ||
                     (previousManifest != null && configResult.configObjectKey == previousManifest.configObjectKey)
+            val miniAppsUnchanged =
+                !options.includeMiniApps ||
+                    (previousManifest != null && miniAppObjectKeys == previousManifest.miniAppObjectKeys)
             val chatsUnchanged = msgDelta.chunkBytes == 0L && reactDelta.chunkBytes == 0L
             val mediaUnchanged =
                 !options.includeMedia ||
@@ -211,10 +235,16 @@ class CloudBackupSyncEngine(
                     mediaResult.mediaBytes == 0L &&
                     configResult.workflowsCount == 0 &&
                     configResult.credentialsCount == 0 &&
-                    configResult.preconditionsCount == 0
+                    configResult.preconditionsCount == 0 &&
+                    miniAppObjectKeys.isEmpty()
 
             // Never commit a 0-byte diff snapshot when nothing changed since the previous snapshot (or on an empty install).
-            val hasNoPreviousChanges = previousManifest != null && configUnchanged && chatsUnchanged && mediaUnchanged
+            val hasNoPreviousChanges =
+                previousManifest != null &&
+                    configUnchanged &&
+                    miniAppsUnchanged &&
+                    chatsUnchanged &&
+                    mediaUnchanged
             if (hasNoPreviousChanges || isEmptyFirstBackup) {
                 onProgress(0L, 0L, "No changes since last backup")
                 return null
@@ -226,6 +256,7 @@ class CloudBackupSyncEngine(
                     options = options,
                     includesConfig = includesConfig,
                     configResult = configResult,
+                    miniAppObjectKeys = miniAppObjectKeys,
                     chatMessageChunkKeys = chatMessageChunkKeys,
                     chatReactionChunkKeys = chatReactionChunkKeys,
                     msgDelta = msgDelta,
@@ -809,11 +840,66 @@ class CloudBackupSyncEngine(
             }
         }
 
+    private fun requireSafeMiniAppObjectKey(objKey: String): Boolean {
+        val clean = objKey.trim()
+        return clean.startsWith("miniapps/") &&
+            clean.endsWith(".enc") &&
+            !clean.contains("..") &&
+            !clean.contains('\u0000') &&
+            clean.removePrefix("miniapps/").indexOf('/') < 0
+    }
+
+    private fun requireSafeMiniAppFileId(appId: String): String {
+        val sanitized = appId.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        require(
+            sanitized.isNotBlank() &&
+                sanitized != "." &&
+                sanitized != ".." &&
+                !sanitized.contains(".."),
+        ) { "Unsafe mini-app id rejected" }
+        return sanitized
+    }
+
+    private suspend fun stageMiniAppObjects(
+        session: SnapshotSession,
+        bridge: BackupBridge,
+        options: ExportOptions,
+        stagedFiles: MutableMap<String, File>,
+        commitObjects: MutableList<CloudCommitObjectInput>,
+    ): Map<String, String> {
+        val sections =
+            BackupChain.runExport(
+                BackupExportContext(
+                    isEncrypted = true,
+                    includeMiniApps = true,
+                    selectedMiniAppIds = options.selectedMiniAppIds,
+                    storageProvider = { bridge.getMiniAppStorage(it) },
+                    isEnabledProvider = { bridge.isMiniAppEnabled(it) },
+                ),
+            ).miniAppSections
+        if (sections.isEmpty()) return emptyMap()
+        val objectKeys = linkedMapOf<String, String>()
+        for ((appId, payload) in sections) {
+            val encoded = AppJson.encodeToString(MiniAppBackupPayload.serializer(), payload)
+            val plainBytes = encoded.toByteArray(Charsets.UTF_8)
+            val blindKey = BackupEnvelopeCrypto.computeBlindMediaKey(session.mediaIndexKey, sha256Hex(plainBytes))
+            val objKey = "miniapps/$blindKey.enc"
+            val encBytes = BackupEnvelopeCrypto.encryptBytesWithKey(plainBytes, session.configKey)
+            val safeId = requireSafeMiniAppFileId(appId)
+            val f = File(session.scratchDir, "${session.snapshotId}-miniapp-$safeId.enc").apply { writeBytes(encBytes) }
+            stagedFiles[objKey] = f
+            commitObjects.add(CloudCommitObjectInput(objKey, "miniapp", f.length()))
+            objectKeys[appId] = objKey
+        }
+        return objectKeys
+    }
+
     private fun stageManifestObject(
         session: SnapshotSession,
         options: ExportOptions,
         includesConfig: Boolean,
         configResult: StagedConfigResult,
+        miniAppObjectKeys: Map<String, String>,
         chatMessageChunkKeys: List<String>,
         chatReactionChunkKeys: List<String>,
         msgDelta: ChatMessagesDeltaResult,
@@ -847,6 +933,10 @@ class CloudBackupSyncEngine(
                 aadVersion = BackupCompatibility.CURRENT_CLOUD_AAD_VERSION,
                 schemaVersion = BackupCompatibility.CURRENT_CLOUD_MANIFEST_SCHEMA_VERSION,
                 appVersion = options.appVersion,
+                includesMiniApps = miniAppObjectKeys.isNotEmpty(),
+                miniAppCount = miniAppObjectKeys.size,
+                miniAppIds = miniAppObjectKeys.keys.toList(),
+                miniAppObjectKeys = miniAppObjectKeys,
             )
         val manEnc =
             BackupEnvelopeCrypto.encryptBytesWithKey(
@@ -1031,6 +1121,8 @@ class CloudBackupSyncEngine(
         restoreWorkflows: Boolean = true,
         restorePreconditions: Boolean = true,
         restoreCredentials: Boolean = true,
+        restoreMiniApps: Boolean = true,
+        selectedMiniAppIds: Set<String>? = null,
     ): ImportResult {
         scratchDir.mkdirs()
         val session = createSession(serverUrl, sessionToken, brk, scratchDir)
@@ -1047,6 +1139,8 @@ class CloudBackupSyncEngine(
                 manifest.chatReactionChunkKeys.ifEmpty {
                     listOfNotNull(manifest.reactionsObjectKey.takeIf { it.isNotBlank() })
                 }
+            val targetMiniAppKeys =
+                resolveMiniAppKeysToRestore(restoreMiniApps, manifest, selectedMiniAppIds)
 
             val shouldRestoreAnyConfig =
                 restoreConfig && (restoreWorkflows || restorePreconditions || restoreCredentials)
@@ -1059,6 +1153,7 @@ class CloudBackupSyncEngine(
                     restoreMedia = restoreMedia,
                     msgChunkKeys = msgChunkKeys,
                     reactChunkKeys = reactChunkKeys,
+                    miniAppObjectKeys = targetMiniAppKeys.values.toList(),
                 )
 
             val configCounts =
@@ -1077,6 +1172,22 @@ class CloudBackupSyncEngine(
                         )
                     } ?: ConfigRestoreCounts()
             warnings.addAll(configCounts.warnings)
+
+            val miniOutcome =
+                if (restoreMiniApps) {
+                    restoreMiniAppsSection(
+                        session = session,
+                        bridge = bridge,
+                        targetMiniAppKeys = targetMiniAppKeys,
+                        urlMap = urlMap,
+                        legacySections = configCounts.legacyMiniAppSections,
+                        strategy = strategy,
+                        selectedMiniAppIds = selectedMiniAppIds,
+                    )
+                } else {
+                    BackupRestoreResult()
+                }
+            warnings.addAll(miniOutcome.warnings)
 
             val msgCount =
                 if (restoreChats && manifest.includesChats) {
@@ -1103,6 +1214,8 @@ class CloudBackupSyncEngine(
                 importedMessagesCount = msgCount,
                 importedReactionsCount = reactCount,
                 importedMediaCount = mediaCount,
+                importedMiniAppSectionsCount = miniOutcome.restoredAppsCount,
+                importedMiniAppItemsByAppId = miniOutcome.restoredCountsByAppId.toMap(),
                 message = "Cloud backup restored",
                 warnings = warnings.distinct(),
                 skippedPreconditionsCount = configCounts.skippedPreconditionsCount,
@@ -1110,6 +1223,84 @@ class CloudBackupSyncEngine(
         } finally {
             session.zeroKeys()
         }
+    }
+
+    private fun resolveMiniAppKeysToRestore(
+        restoreMiniApps: Boolean,
+        manifest: CloudSnapshotManifest,
+        selectedMiniAppIds: Set<String>?,
+    ): Map<String, String> =
+        when {
+            !restoreMiniApps || manifest.miniAppObjectKeys.isEmpty() -> emptyMap()
+            selectedMiniAppIds != null -> manifest.miniAppObjectKeys.filterKeys { it in selectedMiniAppIds }
+            else -> manifest.miniAppObjectKeys
+        }
+
+    private suspend fun restoreMiniAppsSection(
+        session: SnapshotSession,
+        bridge: BackupBridge,
+        targetMiniAppKeys: Map<String, String>,
+        urlMap: Map<String, CloudPresignedTarget>,
+        legacySections: Map<String, MiniAppBackupPayload>,
+        strategy: ImportConflictStrategy,
+        selectedMiniAppIds: Set<String>?,
+    ): BackupRestoreResult {
+        val incomingMiniApps = linkedMapOf<String, MiniAppBackupPayload>()
+        val localWarnings = mutableListOf<String>()
+        incomingMiniApps.putAll(legacySections)
+        targetMiniAppKeys.forEach { (appId, objKey) ->
+            if (!requireSafeMiniAppObjectKey(objKey)) {
+                localWarnings.add("Skipped $appId: invalid mini-app object key in snapshot manifest.")
+            } else {
+                val target = urlMap[objKey]
+                val payload = target?.let { decodeCloudMiniAppPayload(session, appId, it) }
+                if (payload != null) {
+                    incomingMiniApps[appId] = payload
+                }
+            }
+        }
+        val filteredIncoming =
+            if (selectedMiniAppIds != null) {
+                incomingMiniApps.filterKeys { it in selectedMiniAppIds }
+            } else {
+                incomingMiniApps
+            }
+        val chainResult =
+            if (filteredIncoming.isNotEmpty()) {
+                BackupChain.runRestore(
+                    BackupRestoreContext(
+                        strategy = strategy,
+                        restoreMiniApps = true,
+                        selectedMiniAppIds = selectedMiniAppIds,
+                        incomingSections = filteredIncoming,
+                        storageProvider = { bridge.getMiniAppStorage(it) },
+                        isEnabledProvider = { bridge.isMiniAppEnabled(it) },
+                    ),
+                )
+            } else {
+                BackupRestoreResult()
+            }
+        chainResult.warnings.addAll(0, localWarnings)
+        return chainResult
+    }
+
+    private fun decodeCloudMiniAppPayload(
+        session: SnapshotSession,
+        appId: String,
+        target: CloudPresignedTarget,
+    ): MiniAppBackupPayload? {
+        val safeId = runCatching { requireSafeMiniAppFileId(appId) }.getOrNull() ?: return null
+        val tmp = File(session.scratchDir, "restore-miniapp-$safeId.enc")
+        val plainBytes =
+            try {
+                client.downloadObjectFromTarget(session.serverUrl, session.sessionToken, target, tmp)
+                BackupEnvelopeCrypto.decryptBytesWithKey(tmp.readBytes(), session.configKey)
+            } finally {
+                tmp.delete()
+            }
+        return runCatching {
+            AppJson.decodeFromString(MiniAppBackupPayload.serializer(), String(plainBytes, Charsets.UTF_8))
+        }.getOrNull()
     }
 
     private fun downloadRestoreManifest(
@@ -1144,10 +1335,14 @@ class CloudBackupSyncEngine(
         restoreMedia: Boolean,
         msgChunkKeys: List<String>,
         reactChunkKeys: List<String>,
+        miniAppObjectKeys: List<String> = emptyList(),
     ): Map<String, CloudPresignedTarget> {
         val keysToFetch = mutableListOf<String>()
         if (shouldRestoreConfig && manifest.includesConfig && manifest.configObjectKey.isNotBlank()) {
             keysToFetch.add(manifest.configObjectKey)
+        }
+        if (miniAppObjectKeys.isNotEmpty()) {
+            keysToFetch.addAll(miniAppObjectKeys)
         }
         if (restoreChats && manifest.includesChats) {
             keysToFetch.addAll(msgChunkKeys)
@@ -1207,6 +1402,7 @@ class CloudBackupSyncEngine(
             preconditions = resolved.preconditions.size,
             warnings = parsed.warnings,
             skippedPreconditionsCount = parsed.skippedPreconditionsCount,
+            legacyMiniAppSections = parsed.miniAppSections,
         )
     }
 

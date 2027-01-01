@@ -513,6 +513,25 @@ class MainViewModel @Inject constructor(
         _pendingPairingUri.value = null
     }
 
+    data class MiniAppLaunchRequest(
+        val appId: String,
+        val openPeriodLog: Boolean = false,
+    )
+
+    private val _pendingMiniAppLaunch = MutableStateFlow<MiniAppLaunchRequest?>(null)
+    val pendingMiniAppLaunch: StateFlow<MiniAppLaunchRequest?> = _pendingMiniAppLaunch.asStateFlow()
+
+    fun openMiniApp(appId: String, openPeriodLog: Boolean = false) {
+        val trimmed = appId.trim()
+        if (trimmed.isNotBlank()) {
+            _pendingMiniAppLaunch.value = MiniAppLaunchRequest(trimmed, openPeriodLog)
+        }
+    }
+
+    fun clearPendingMiniAppLaunch() {
+        _pendingMiniAppLaunch.value = null
+    }
+
     private val _pendingIncomingShare = MutableStateFlow<IncomingShareContent?>(null)
     val pendingIncomingShare: StateFlow<IncomingShareContent?> = _pendingIncomingShare.asStateFlow()
 

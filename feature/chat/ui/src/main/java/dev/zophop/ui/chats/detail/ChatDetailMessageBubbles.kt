@@ -17,7 +17,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -68,6 +67,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -197,87 +197,78 @@ internal fun WorkflowInnerMessageBubble(
                 .fillMaxWidth()
                 .padding(top = 1.dp, bottom = 2.dp),
     ) {
-        Row(
+        Column(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .height(IntrinsicSize.Min),
+                    .drawBehind {
+                        drawRect(
+                            color = sourceVisual.accentColor,
+                            size = Size(3.dp.toPx(), size.height),
+                        )
+                    }.padding(start = 12.dp, end = 9.dp, top = 7.dp, bottom = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Box(
-                modifier =
-                    Modifier
-                        .width(3.dp)
-                        .fillMaxHeight()
-                        .background(sourceVisual.accentColor),
-            )
-            Column(
-                modifier =
-                    Modifier
-                        .weight(1f)
-                        .padding(horizontal = 9.dp, vertical = 7.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    Icon(
+                        imageVector = sourceVisual.icon,
+                        contentDescription = "${sourceVisual.label} workflow",
+                        tint = accentTint,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = workflowTitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accentTint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (workflowIdTag.isNotBlank()) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = sourceVisual.accentColor.copy(alpha = if (isDark) 0.24f else 0.12f),
                     ) {
-                        Icon(
-                            imageVector = sourceVisual.icon,
-                            contentDescription = "${sourceVisual.label} workflow",
-                            tint = accentTint,
-                            modifier = Modifier.size(14.dp),
-                        )
                         Text(
-                            text = workflowTitle,
-                            style = MaterialTheme.typography.labelMedium,
+                            text = workflowIdTag,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = accentTint,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                         )
                     }
-                    if (workflowIdTag.isNotBlank()) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Surface(
-                            shape = RoundedCornerShape(5.dp),
-                            color = sourceVisual.accentColor.copy(alpha = if (isDark) 0.24f else 0.12f),
-                        ) {
-                            Text(
-                                text = workflowIdTag,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = accentTint,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                            )
-                        }
-                    }
                 }
-                HorizontalDivider(
-                    thickness = 0.5.dp,
-                    color = sourceVisual.accentColor.copy(alpha = if (isDark) 0.22f else 0.16f),
-                )
-                MessageBubbleBodyText(
-                    messageId = message.id,
-                    body = message.body,
-                    detectedEntities = detectedEntities,
-                    highlightQuery = highlightQuery,
-                    highlightColor = highlightColor,
-                    textColor = MaterialTheme.colorScheme.onSurface,
-                    linkColor = linkColor,
-                    isTextSelectionActive = isTextSelectionActive,
-                    onEntityClick = onEntityClick,
-                )
             }
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = sourceVisual.accentColor.copy(alpha = if (isDark) 0.22f else 0.16f),
+            )
+            MessageBubbleBodyText(
+                messageId = message.id,
+                body = message.body,
+                detectedEntities = detectedEntities,
+                highlightQuery = highlightQuery,
+                highlightColor = highlightColor,
+                textColor = MaterialTheme.colorScheme.onSurface,
+                linkColor = linkColor,
+                isTextSelectionActive = isTextSelectionActive,
+                onEntityClick = onEntityClick,
+            )
         }
     }
 }
@@ -1153,20 +1144,8 @@ internal fun rememberChatContextualActions(
             if (!enabled) {
                 emptyList()
             } else {
-                synchronized(contextualActionsCache) { contextualActionsCache.get(cacheKey) }
-                    ?: ChatContextualActionEngine.extractFastActions(
-                        body = message.body,
-                        sender = message.sender,
-                        topic = message.topic,
-                        workflowName = message.workflowName,
-                        direction = message.direction,
-                    ).also { fast ->
-                        if (!ChatContextualActionEngine.mayNeedOsClassifier(message.body, fast)) {
-                            synchronized(contextualActionsCache) {
-                                contextualActionsCache.put(cacheKey, fast)
-                            }
-                        }
-                    }
+                // Only hit the in-memory cache synchronously; compute regex/OS actions off the main thread.
+                synchronized(contextualActionsCache) { contextualActionsCache.get(cacheKey) } ?: emptyList()
             }
         }
     val actionsState =

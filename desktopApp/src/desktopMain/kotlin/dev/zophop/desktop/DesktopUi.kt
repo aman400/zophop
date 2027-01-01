@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Chat
@@ -103,6 +104,7 @@ enum class DesktopTab {
     CALLS,
     NOTIFICATIONS,
     CREDENTIALS,
+    APPS,
     SETTINGS,
 }
 
@@ -130,8 +132,13 @@ fun DesktopApp(
         companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CREDENTIALS_VIEW)
     val canViewSettings =
         companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.SETTINGS_VIEW)
-    LaunchedEffect(selectedTab, canViewCredentials) {
+    val canViewApps =
+        companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.APPS_VIEW)
+    LaunchedEffect(selectedTab, canViewCredentials, canViewApps) {
         if (selectedTab == DesktopTab.CREDENTIALS && !canViewCredentials) {
+            selectedTab = DesktopTab.CHATS
+        }
+        if (selectedTab == DesktopTab.APPS && !canViewApps) {
             selectedTab = DesktopTab.CHATS
         }
     }
@@ -139,7 +146,14 @@ fun DesktopApp(
     val inAppToast by container.notificationManager.inAppToast.collectAsState()
     val totalUnread by container.chatRepository.getUnreadCountFlow().collectAsState(0)
     val unreadNotifications by container.notificationHistoryStore.unreadCount.collectAsState()
+    val pendingOpenChatId by container.pendingOpenChatId.collectAsState()
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(pendingOpenChatId) {
+        if (!pendingOpenChatId.isNullOrBlank()) {
+            selectedTab = DesktopTab.CHATS
+        }
+    }
 
     LaunchedEffect(totalUnread) {
         container.notificationManager.updateUnreadBadge(totalUnread)
@@ -278,6 +292,7 @@ fun DesktopApp(
                         unreadNotifications = unreadNotifications,
                         localIdentity = localIdentity,
                         showCredentials = canViewCredentials,
+                        showApps = canViewApps,
                         showFindMyPhone = isCompanionLinked,
                         isPhoneRinging = isRingingPrimary,
                         isFindMyPhoneBusy = isFindMyPhoneBusy,
@@ -325,6 +340,8 @@ fun DesktopApp(
                             DesktopTab.CHATS ->
                                 DesktopChatsPane(
                                     container = container,
+                                    requestedChatId = pendingOpenChatId,
+                                    onConsumeRequestedChatId = { container.consumePendingOpenChatId() },
                                     onOpenPairDialog = {
                                         pairDialogInitialTab = 0
                                         replaceCompanionName = null
@@ -343,6 +360,28 @@ fun DesktopApp(
                             DesktopTab.CREDENTIALS ->
                                 if (canViewCredentials) {
                                     DesktopCredentialsPane(container)
+                                } else {
+                                    DesktopChatsPane(
+                                        container = container,
+                                        onOpenPairDialog = {
+                                            pairDialogInitialTab = 0
+                                            replaceCompanionName = null
+                                            showPairDialog = true
+                                        },
+                                        onOpenSettings = {},
+                                    )
+                                }
+                            DesktopTab.APPS ->
+                                if (canViewApps) {
+                                    dev.zophop.desktop.apps.DesktopAppsPane(
+                                        container = container,
+                                        onOpenCredentials =
+                                            if (canViewCredentials) {
+                                                { selectedTab = DesktopTab.CREDENTIALS }
+                                            } else {
+                                                null
+                                            },
+                                    )
                                 } else {
                                     DesktopChatsPane(
                                         container = container,
@@ -551,6 +590,7 @@ private fun DesktopNavigationRail(
     unreadNotifications: Int,
     localIdentity: dev.zophop.plugin.p2p.P2pIdentity?,
     showCredentials: Boolean,
+    showApps: Boolean,
     showFindMyPhone: Boolean,
     isPhoneRinging: Boolean,
     isFindMyPhoneBusy: Boolean,
@@ -610,6 +650,13 @@ private fun DesktopNavigationRail(
                 selected = selectedTab == DesktopTab.CREDENTIALS,
                 onClick = { onSelectTab(DesktopTab.CREDENTIALS) },
                 icon = { Icon(Icons.Default.Lock, contentDescription = "Credentials") },
+            )
+        }
+        if (showApps) {
+            NavigationRailItem(
+                selected = selectedTab == DesktopTab.APPS,
+                onClick = { onSelectTab(DesktopTab.APPS) },
+                icon = { Icon(Icons.Default.Apps, contentDescription = "Apps") },
             )
         }
         Spacer(Modifier.weight(1f))

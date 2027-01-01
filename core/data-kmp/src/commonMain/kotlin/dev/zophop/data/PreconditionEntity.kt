@@ -150,6 +150,24 @@ fun PreconditionEntity.toDomain(): Precondition =
                 queueTimeoutMinutes = queueTimeoutMinutes,
             )
         }
+        PreconditionType.PLUGIN_CHECK.name -> {
+            val payload = parseJsonObjectSafe(pipelineJson)
+            Precondition.PluginCheck(
+                id = id,
+                name = name,
+                icon = icon,
+                isEnabled = isEnabled,
+                pluginId = payload.optString("pluginId", ""),
+                checkTypeId = payload.optString("checkTypeId", ""),
+                configJson = payload.optString("configJson", "{}"),
+                apiVersion = payload.optString("apiVersion", "1").toIntOrNull() ?: 1,
+                onFailureAction = onFailureAction,
+                maxRetries = maxRetries,
+                retryIntervalSeconds = retryIntervalSeconds,
+                retryStrategy = retryStrategy,
+                queueTimeoutMinutes = queueTimeoutMinutes,
+            )
+        }
         else ->
             Precondition.InternetCheck(
                 id = id,

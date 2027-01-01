@@ -1263,23 +1263,39 @@ internal fun ChatDetailTopBar(
                     containerColor = MaterialTheme.colorScheme.surfaceContainer,
                 ),
         )
-        val showRefreshLoader =
-            connectedDevice != null && (isRefreshingDeviceProvider?.invoke() ?: isRefreshingDevice)
-        androidx.compose.animation.AnimatedVisibility(
-            visible = showRefreshLoader,
-            enter = fadeIn(),
-            exit = fadeOut(),
+        ChatDetailRefreshLoaderOverlay(
+            hasConnectedDevice = connectedDevice != null,
+            isRefreshingDevice = isRefreshingDevice,
+            isRefreshingDeviceProvider = isRefreshingDeviceProvider,
             modifier = Modifier.align(Alignment.BottomCenter),
-        ) {
-            LinearProgressIndicator(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .height(2.dp)
-                        .testTag("chat_detail_refresh_loader"),
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-            )
-        }
+        )
+    }
+}
+
+@Composable
+private fun ChatDetailRefreshLoaderOverlay(
+    hasConnectedDevice: Boolean,
+    isRefreshingDevice: Boolean,
+    isRefreshingDeviceProvider: (() -> Boolean)?,
+    modifier: Modifier = Modifier,
+) {
+    val showRefreshLoader =
+        hasConnectedDevice && (isRefreshingDeviceProvider?.invoke() ?: isRefreshingDevice)
+    androidx.compose.animation.AnimatedVisibility(
+        visible = showRefreshLoader,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = modifier,
+    ) {
+        LinearProgressIndicator(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .graphicsLayer { clip = true }
+                    .testTag("chat_detail_refresh_loader"),
+            color = MaterialTheme.colorScheme.primary,
+            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+        )
     }
 }
