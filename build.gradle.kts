@@ -49,8 +49,8 @@ abstract class SyncVersionTask @Inject constructor(
                 .replace(Regex("""zophop_$semverPattern\_amd64\.deb"""), "zophop_${desktopVersion}_amd64.deb")
                 .replace(Regex("""zophop-plugin-api-v$semverPattern\.aar"""), "zophop-plugin-api-v$versionName.aar")
                 .replace(Regex("""zophop-core-model-v$semverPattern\.aar"""), "zophop-core-model-v$versionName.aar")
-                .replace(Regex("""com\.github\.aman400\.zophop:plugin-api:v$semverPattern"""), "com.github.aman400.zophop:plugin-api:v$versionName")
-                .replace(Regex("""com\.github\.aman400\.zophop:core-model:v$semverPattern"""), "com.github.aman400.zophop:core-model:v$versionName")
+                .replace(Regex("""com\.github\.zophop\.app:plugin-api:v$semverPattern"""), "com.github.zophop.app:plugin-api:v$versionName")
+                .replace(Regex("""com\.github\.zophop\.app:core-model:v$semverPattern"""), "com.github.zophop.app:core-model:v$versionName")
 
         // 1. Update docs/version.js (single source of truth consumed by all docs/*.html pages)
         val versionJsFile = layout.projectDirectory.file("docs/version.js").asFile

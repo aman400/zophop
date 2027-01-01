@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>ZopHop Plugin SDK — Build Custom Android Workflow Nodes</title>
-  <meta name="description" content="Build custom Triggers, Parsers, Logic Checks, and Actions for ZopHop Android using com.github.aman400.zophop:plugin-api via JitPack or local AARs.">
+  <meta name="description" content="Build custom Triggers, Parsers, Logic Checks, and Actions for ZopHop Android using com.github.zophop.app:plugin-api via JitPack or local AARs.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
@@ -34,7 +34,7 @@
       <div class="nav-actions">
         <button id="sidebarToggle" class="icon-btn mobile-menu-btn" type="button" title="Menu">☰</button>
         <button id="themeToggle" class="icon-btn" type="button" title="Switch theme">☀️</button>
-        <a href="https://github.com/aman400/zophop" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">GitHub</a>
+        <a href="https://github.com/zophop/app" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">GitHub</a>
       </div>
     </div>
   </header>
@@ -73,7 +73,7 @@
           <h1>Build custom workflow nodes without rebuilding ZopHop</h1>
           <p>Add new <strong>Triggers</strong>, <strong>Parsers</strong>, <strong>Checks</strong>, or <strong>Actions</strong> as standalone plugin APKs over AIDL—or bundle them inside the app with Java <code>ServiceLoader</code>. Your plugins automatically get dynamic forms, encrypted Vault secrets, and redacted execution logs.</p>
           <div style="margin-top:18px; display:flex; gap:8px; flex-wrap:wrap;">
-            <span class="pill">JitPack: com.github.aman400.zophop:plugin-api:<span class="app-version-v">v4.0.0</span></span>
+            <span class="pill">JitPack: com.github.zophop.app:plugin-api:<span class="app-version-v">v4.0.0</span></span>
             <span class="pill amber">Offline .aar Available</span>
             <span class="pill sky">AIDL API v1</span>
           </div>
@@ -155,7 +155,7 @@
               <div class="code-wrap">
                 <div class="code-head"><span>app/build.gradle.kts</span><button type="button" class="copy-btn">Copy</button></div>
                 <pre>dependencies {
-    implementation("com.github.aman400.zophop:plugin-api:<span class="app-version-v">v4.0.0</span>")
+    implementation("com.github.zophop.app:plugin-api:<span class="app-version-v">v4.0.0</span>")
     // core-model is included transitively
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
@@ -392,7 +392,7 @@ android {
     }
 }
 dependencies {
-    implementation("com.github.aman400.zophop:plugin-api:<span class="app-version-v">v4.0.0</span>")
+    implementation("com.github.zophop.app:plugin-api:<span class="app-version-v">v4.0.0</span>")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
@@ -682,7 +682,7 @@ class SlackNodePluginService : Service() {
         <a href="plugins.html">Plugin SDK</a>
         <a href="server.html">Server</a>
         <a href="releases.html">Downloads</a>
-        <a href="https://github.com/aman400/zophop" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/zophop/app" target="_blank" rel="noopener">GitHub</a>
       </div>
     </div>
   </footer>

@@ -107,7 +107,7 @@ cp turnserver.conf.example turnserver.conf
 
 ## Step 3: Start & Monitor
 
-`wss-relay` (stateless relay-only mode) and `zophop-server` both use the unified `ghcr.io/aman400/zophop:latest` prebuilt multi-arch image (`linux/amd64` & `linux/arm64`) published to GitHub Packages on every release tag, so no Go toolchain or image build is needed on your 1 GB VPS:
+`wss-relay` (stateless relay-only mode) and `zophop-server` both use the unified `ghcr.io/zophop/app:latest` prebuilt multi-arch image (`linux/amd64` & `linux/arm64`) published to GitHub Packages on every release tag, so no Go toolchain or image build is needed on your 1 GB VPS:
 
 ```bash
 docker compose pull

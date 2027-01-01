@@ -25,7 +25,7 @@ class GitHubAppUpdaterTest {
               "tag_name": "v3.12.0",
               "name": "ZopHop v3.12.0",
               "body": "Bug fixes and improvements",
-              "html_url": "https://github.com/aman400/zophop/releases/tag/v3.12.0",
+              "html_url": "https://github.com/zophop/app/releases/tag/v3.12.0",
               "assets": [
                 {
                   "name": "checksums.txt",
@@ -34,7 +34,7 @@ class GitHubAppUpdaterTest {
                 },
                 {
                   "name": "zophop-v3.12.0-release.apk",
-                  "browser_download_url": "https://github.com/aman400/zophop/releases/download/v3.12.0/zophop-v3.12.0-release.apk",
+                  "browser_download_url": "https://github.com/zophop/app/releases/download/v3.12.0/zophop-v3.12.0-release.apk",
                   "size": 15728640
                 }
               ]
@@ -58,7 +58,7 @@ class GitHubAppUpdaterTest {
             {
               "tag_name": "v3.12.0",
               "name": "ZopHop v3.12.0",
-              "html_url": "https://github.com/aman400/zophop/releases/tag/v3.12.0",
+              "html_url": "https://github.com/zophop/app/releases/tag/v3.12.0",
               "assets": []
             }
             """.trimIndent()
@@ -75,21 +75,21 @@ class GitHubAppUpdaterTest {
             {
               "tag_name": "v3.12.0",
               "name": "ZopHop v3.12.0",
-              "html_url": "https://github.com/aman400/zophop/releases/tag/v3.12.0",
+              "html_url": "https://github.com/zophop/app/releases/tag/v3.12.0",
               "assets": [
                 {
                   "name": "ZopHop-SMTP-Plugin-v3.12.0.apk",
-                  "browser_download_url": "https://github.com/aman400/zophop/releases/download/v3.12.0/ZopHop-SMTP-Plugin-v3.12.0.apk",
+                  "browser_download_url": "https://github.com/zophop/app/releases/download/v3.12.0/ZopHop-SMTP-Plugin-v3.12.0.apk",
                   "size": 4000000
                 },
                 {
                   "name": "ZopHop-Telegram-Plugin-v3.12.0.apk",
-                  "browser_download_url": "https://github.com/aman400/zophop/releases/download/v3.12.0/ZopHop-Telegram-Plugin-v3.12.0.apk",
+                  "browser_download_url": "https://github.com/zophop/app/releases/download/v3.12.0/ZopHop-Telegram-Plugin-v3.12.0.apk",
                   "size": 5000000
                 },
                 {
                   "name": "ZopHop-v3.12.0.apk",
-                  "browser_download_url": "https://github.com/aman400/zophop/releases/download/v3.12.0/ZopHop-v3.12.0.apk",
+                  "browser_download_url": "https://github.com/zophop/app/releases/download/v3.12.0/ZopHop-v3.12.0.apk",
                   "size": 15728640
                 }
               ]
@@ -99,7 +99,7 @@ class GitHubAppUpdaterTest {
         val release = GitHubAppUpdater.parseLatestRelease(json)
         assertEquals("ZopHop-v3.12.0.apk", release.apkFileName)
         assertEquals(
-            "https://github.com/aman400/zophop/releases/download/v3.12.0/ZopHop-v3.12.0.apk",
+            "https://github.com/zophop/app/releases/download/v3.12.0/ZopHop-v3.12.0.apk",
             release.apkDownloadUrl,
         )
         assertEquals(15728640L, release.apkSizeBytes)
@@ -112,7 +112,7 @@ class GitHubAppUpdaterTest {
             {
               "tag_name": "v3.12.0",
               "name": "ZopHop v3.12.0",
-              "html_url": "https://github.com/aman400/zophop/releases/tag/v3.12.0",
+              "html_url": "https://github.com/zophop/app/releases/tag/v3.12.0",
               "assets": [
                 {
                   "name": "ZopHop-SMTP-Plugin-v3.12.0.apk",
@@ -182,36 +182,36 @@ class GitHubAppUpdaterTest {
         {
           "tag_name": "v3.15.0",
           "name": "ZopHop v3.15.0",
-          "html_url": "https://github.com/aman400/zophop/releases/tag/v3.15.0",
+          "html_url": "https://github.com/zophop/app/releases/tag/v3.15.0",
           "assets": [
             {
               "name": "ZopHop-Telegram-Plugin-v3.15.0.apk",
-              "browser_download_url": "https://github.com/aman400/zophop/releases/download/v3.15.0/ZopHop-Telegram-Plugin-v3.15.0.apk",
+              "browser_download_url": "https://github.com/zophop/app/releases/download/v3.15.0/ZopHop-Telegram-Plugin-v3.15.0.apk",
               "size": 5000000
             },
             {
               "name": "ZopHop-v3.15.0.apk",
-              "browser_download_url": "https://github.com/aman400/zophop/releases/download/v3.15.0/ZopHop-v3.15.0.apk",
+              "browser_download_url": "https://github.com/zophop/app/releases/download/v3.15.0/ZopHop-v3.15.0.apk",
               "size": 45000000
             },
             {
               "name": "ZopHop-armeabi-v7a-v3.15.0.apk",
-              "browser_download_url": "https://github.com/aman400/zophop/releases/download/v3.15.0/ZopHop-armeabi-v7a-v3.15.0.apk",
+              "browser_download_url": "https://github.com/zophop/app/releases/download/v3.15.0/ZopHop-armeabi-v7a-v3.15.0.apk",
               "size": 16000000
             },
             {
               "name": "ZopHop-arm64-v8a-v3.15.0.apk",
-              "browser_download_url": "https://github.com/aman400/zophop/releases/download/v3.15.0/ZopHop-arm64-v8a-v3.15.0.apk",
+              "browser_download_url": "https://github.com/zophop/app/releases/download/v3.15.0/ZopHop-arm64-v8a-v3.15.0.apk",
               "size": 18000000
             },
             {
               "name": "ZopHop-x86-v3.15.0.apk",
-              "browser_download_url": "https://github.com/aman400/zophop/releases/download/v3.15.0/ZopHop-x86-v3.15.0.apk",
+              "browser_download_url": "https://github.com/zophop/app/releases/download/v3.15.0/ZopHop-x86-v3.15.0.apk",
               "size": 17000000
             },
             {
               "name": "ZopHop-x86_64-v3.15.0.apk",
-              "browser_download_url": "https://github.com/aman400/zophop/releases/download/v3.15.0/ZopHop-x86_64-v3.15.0.apk",
+              "browser_download_url": "https://github.com/zophop/app/releases/download/v3.15.0/ZopHop-x86_64-v3.15.0.apk",
               "size": 19000000
             }
           ]

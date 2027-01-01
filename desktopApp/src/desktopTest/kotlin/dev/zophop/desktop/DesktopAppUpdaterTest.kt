@@ -13,7 +13,7 @@ class DesktopAppUpdaterTest {
           "tag_name": "v4.2.0",
           "name": "ZopHop v4.2.0",
           "body": "Bug fixes and improvements",
-          "html_url": "https://github.com/aman400/zophop/releases/tag/v4.2.0",
+          "html_url": "https://github.com/zophop/app/releases/tag/v4.2.0",
           "assets": [
             {
               "name": "ZopHop-4.2.0.dmg",
@@ -49,7 +49,7 @@ class DesktopAppUpdaterTest {
 
         val unknown = DesktopAppUpdater.parseLatestRelease(sampleReleaseJson, osName = "FreeBSD")
         assertNull(unknown.installerDownloadUrl)
-        assertEquals("https://github.com/aman400/zophop/releases/tag/v4.2.0", unknown.htmlUrl)
+        assertEquals("https://github.com/zophop/app/releases/tag/v4.2.0", unknown.htmlUrl)
     }
 
     @Test

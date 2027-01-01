@@ -681,7 +681,7 @@ private fun openBatteryOptimizationSettings(context: Context) {
 
 private fun openWebsite(context: Context) {
     try {
-        val intent = Intent(Intent.ACTION_VIEW, "https://aman400.github.io/zophop".toUri())
+        val intent = Intent(Intent.ACTION_VIEW, "https://zophop.github.io/app/".toUri())
         context.startActivity(intent)
     } catch (_: Exception) {
     }
