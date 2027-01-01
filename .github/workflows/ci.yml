@@ -43,6 +43,7 @@ jobs:
             :app:assembleDebug \
             :core:plugin-api:assembleRelease \
             :core:model:assembleRelease \
+            -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
             --build-cache --parallel --stacktrace
 
       - name: Upload CI Build Artifacts

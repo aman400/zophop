@@ -56,7 +56,19 @@ jobs:
       - name: Grant Execute Permission for Gradlew
         run: chmod +x gradlew
 
-      - name: Run Static Checks, Unit/Integration Tests & Build Release Assets
+      - name: Run Static Checks
+        run: |
+          ./gradlew ktlintCheck detekt \
+            -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
+            --build-cache --parallel --stacktrace
+
+      - name: Run Unit & Integration Tests
+        run: |
+          ./gradlew test \
+            -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
+            --build-cache --parallel --stacktrace
+
+      - name: Build Release Assets
         env:
           INPUT_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           INPUT_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -66,11 +78,11 @@ jobs:
           export KEYSTORE_PASSWORD="${INPUT_KEYSTORE_PASSWORD}"
           export KEY_ALIAS="${INPUT_KEY_ALIAS}"
           export KEY_PASSWORD="${INPUT_KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
-          ./gradlew ktlintCheck detekt test \
-            :app:assembleRelease \
+          ./gradlew :app:assembleRelease \
             :core:plugin-api:assembleRelease \
             :core:model:assembleRelease \
-            --build-cache --parallel --stacktrace
+            -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
+            --build-cache --max-workers=2 --stacktrace
 
       - name: Clean Up Decoded Keystore
         if: always()
